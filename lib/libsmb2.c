@@ -119,6 +119,29 @@
 #define DEFAULT_OUTPUT_BUFFER_LENGTH 0xffff
 #endif
 
+/* The output buffer of a QUERY_DIRECTORY: as large as a reply we accept
+ * (MaxReadSize, at most 8 MiB) and the credits we hold allow. */
+static uint32_t
+smb2_query_directory_length(struct smb2_context *smb2)
+{
+        uint32_t len = DEFAULT_OUTPUT_BUFFER_LENGTH;
+
+#if !defined(ESP_PLATFORM) && !defined(__PS2__)
+        if (smb2->supports_multi_credit &&
+            smb2->max_transact_size > len && smb2->max_read_size > len) {
+                len = smb2->max_transact_size < smb2->max_read_size ?
+                        smb2->max_transact_size : smb2->max_read_size;
+                if (len > (uint32_t)smb2->credits * 65536) {
+                        len = (uint32_t)smb2->credits * 65536;
+                }
+                if (len < DEFAULT_OUTPUT_BUFFER_LENGTH) {
+                        len = DEFAULT_OUTPUT_BUFFER_LENGTH;
+                }
+        }
+#endif
+        return len;
+}
+
 /* strings used to derive SMB signing and encryption keys */
 static const char SMBSigningKey[] = "SMBSigningKey";
 static const char SMBC2SCipherKey[] = "SMBC2SCipherKey";
@@ -548,7 +571,7 @@ query_cb(struct smb2_context *smb2, int status,
                 req.file_information_class = SMB2_FILE_ID_FULL_DIRECTORY_INFORMATION;
                 req.flags = 0;
                 memcpy(req.file_id, dir->file_id, SMB2_FD_SIZE);
-                req.output_buffer_length = DEFAULT_OUTPUT_BUFFER_LENGTH;
+                req.output_buffer_length = smb2_query_directory_length(smb2);
                 req.name = "*";
 
                 pdu = smb2_cmd_query_directory_async(smb2, &req, query_cb, dir);
@@ -640,7 +663,7 @@ opendir_cb(struct smb2_context *smb2, int status,
         req.file_information_class = SMB2_FILE_ID_FULL_DIRECTORY_INFORMATION;
         req.flags = 0;
         memcpy(req.file_id, dir->file_id, SMB2_FD_SIZE);
-        req.output_buffer_length = DEFAULT_OUTPUT_BUFFER_LENGTH;
+        req.output_buffer_length = smb2_query_directory_length(smb2);
         req.name = "*";
 
         pdu = smb2_cmd_query_directory_async(smb2, &req, query_cb, dir);
