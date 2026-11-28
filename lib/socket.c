@@ -1226,7 +1226,16 @@ read_more_data:
          * and never executes it, so there is no key to check it with and
          * nothing to protect.
          */
-        if (smb2->sign &&
+        /* A server verifies a signed request (and signs its reply) also
+         * when the session is not signed (MS-SMB2 3.3.5.2.4, 3.3.4.1.1). */
+        smb2->request_signed = smb2_is_server(smb2) &&
+                (smb2->hdr.flags & SMB2_FLAGS_SIGNED) &&
+                smb2->session_key_size &&
+                (smb2->hdr.command != SMB2_NEGOTIATE) &&
+                (smb2->hdr.command != SMB2_SESSION_SETUP) &&
+                smb2->hdr.session_id == smb2->session_id &&
+                !smb2->enc;
+        if ((smb2->sign || smb2->request_signed) &&
             (smb2->hdr.command != SMB2_NEGOTIATE) &&
             (smb2->hdr.command != SMB2_SESSION_SETUP) &&
             !(smb2_is_server(smb2) && smb2->hdr.session_id != smb2->session_id) &&

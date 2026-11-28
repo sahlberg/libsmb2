@@ -259,6 +259,8 @@ struct smb2_context {
         /* server: the client's NEGOTIATE had an encryption context */
         uint8_t enc_cap_offered:1;
         uint8_t signing_key[SMB2_KEY_SIZE];
+        /* server: the request being answered was signed, so is the reply */
+        int request_signed;
         uint8_t application_key[SMB2_KEY_SIZE];
         uint8_t serverin_key[SMB2_ENC_KEY_SIZE_MAX];
         uint8_t serverout_key[SMB2_ENC_KEY_SIZE_MAX];

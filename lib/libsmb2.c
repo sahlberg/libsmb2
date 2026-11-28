@@ -6151,18 +6151,12 @@ smb2_negotiate_request_cb(struct smb2_context *smb2, int status, void *command_d
                         will_sign = 1;
                 }
 
-                if (!server->allow_anonymous) {
-                        if (smb2->dialect == SMB2_VERSION_0210) {
-                                /* smb2.1 requires signing if enabled on both sides
-                                 * regardless of what the flags say */
-                                will_sign = 1;
-                        }
-                        if (smb2->dialect >= SMB2_VERSION_0311) {
-                                /* smb3.1.1 requires signing if enabled on both sides
-                                 * regardless of what the flags say */
-                                will_sign = 1;
-                        }
-                }
+                /* Signing is enabled here, not required: the session is
+                 * signed when the client requires it. Neither SMB 2.1 nor
+                 * 3.1.1 makes it required otherwise (MS-SMB2 3.3.5.5.3);
+                 * 3.1.1 only has the final session setup response signed,
+                 * and a signed request gets a signed response whatever the
+                 * session (3.3.4.1.1, smb2_queue_pdu()). */
 
                 if (smb2->seal) {
                         smb2->sign = 0;
