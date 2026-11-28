@@ -473,6 +473,57 @@ static int smb2_openssl_mac(const char *name, const char *param, const char *val
 }
 #endif
 
+#ifdef HAVE_OPENSSL
+/* AES-GMAC, MS-SMB2 3.1.4.1: AES-128-GCM with the message as additional
+ * data and its tag as the signature. The nonce is the MessageId, then the
+ * server and cancel bits. */
+static int smb2_openssl_gmac(const uint8_t key[SMB2_KEY_SIZE],
+                             const struct smb2_iovec *iov, size_t niov,
+                             uint8_t mac[16])
+{
+        EVP_CIPHER *cipher;
+        EVP_CIPHER_CTX *ctx = NULL;
+        uint8_t nonce[12] = {0};
+        uint8_t tail[16];
+        size_t i;
+        int len, rc = -1;
+
+        memcpy(nonce, iov[0].buf + 24, 8);
+        if (iov[0].buf[16] & SMB2_FLAGS_SERVER_TO_REDIR) {
+                nonce[8] |= 0x01;
+        }
+        if (iov[0].buf[12] == SMB2_CANCEL && iov[0].buf[13] == 0) {
+                nonce[8] |= 0x02;
+        }
+
+        cipher = EVP_CIPHER_fetch(NULL, "AES-128-GCM", NULL);
+        if (cipher == NULL) {
+                return -1;
+        }
+        ctx = EVP_CIPHER_CTX_new();
+        if (ctx == NULL ||
+            EVP_EncryptInit_ex(ctx, cipher, NULL, key, nonce) != 1) {
+                goto out;
+        }
+        for (i = 0; i < niov; i++) {
+                if (iov[i].len &&
+                    EVP_EncryptUpdate(ctx, NULL, &len, iov[i].buf,
+                                      (int)iov[i].len) != 1) {
+                        goto out;
+                }
+        }
+        if (EVP_EncryptFinal_ex(ctx, tail, &len) != 1 ||
+            EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, 16, mac) != 1) {
+                goto out;
+        }
+        rc = 0;
+ out:
+        EVP_CIPHER_CTX_free(ctx);
+        EVP_CIPHER_free(cipher);
+        return rc;
+}
+#endif
+
 int
 smb2_calc_signature(struct smb2_context *smb2, uint8_t *signature,
                     struct smb2_iovec *iov, size_t niov)
@@ -486,7 +537,11 @@ smb2_calc_signature(struct smb2_context *smb2, uint8_t *signature,
                 uint8_t mac[32];
                 int rc;
 
-                if (smb2->dialect > SMB2_VERSION_0210) {
+                if (smb2->dialect == SMB2_VERSION_0311 &&
+                    smb2->signing_algorithm == SMB2_SIGNING_AES_GMAC) {
+                        rc = smb2_openssl_gmac(smb2->signing_key, iov,
+                                               niov, mac);
+                } else if (smb2->dialect > SMB2_VERSION_0210) {
                         rc = smb2_openssl_mac(OSSL_MAC_NAME_CMAC, OSSL_MAC_PARAM_CIPHER, "AES-128-CBC",
                                               smb2->signing_key, iov, niov, mac);
                 } else {

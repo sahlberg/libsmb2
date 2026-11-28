@@ -90,12 +90,41 @@ smb2_encode_preauth_context(struct smb2_context *smb2, struct smb2_pdu *pdu)
         return 0;
 }
 
+/* A negotiate context of a count and a list of 16 bit ids */
+static int
+smb2_encode_ids_context(struct smb2_context *smb2, struct smb2_pdu *pdu,
+                        uint16_t type, const uint16_t *ids, int n,
+                        int data_len)
+{
+        uint8_t *buf;
+        int len, i;
+        struct smb2_iovec *iov;
+
+        len = PAD_TO_64BIT(8 + data_len);
+        buf = calloc(1, len);
+        if (buf == NULL) {
+                smb2_set_error(smb2, "Failed to allocate negotiate context");
+                return -1;
+        }
+
+        iov = smb2_add_iovector(smb2, &pdu->out, buf, len, free);
+        if (iov == NULL) {
+                return -1;
+        }
+        smb2_set_uint16(iov, 0, type);
+        smb2_set_uint16(iov, 2, data_len);
+        smb2_set_uint16(iov, 8, n);
+        for (i = 0; i < n; i++) {
+                smb2_set_uint16(iov, 10 + 2 * i, ids[i]);
+        }
+
+        return 0;
+}
+
 static int
 smb2_encode_encryption_context(struct smb2_context *smb2, struct smb2_pdu *pdu, int reply)
 {
-        uint8_t *buf;
-        int len, data_len, i, n = 0;
-        struct smb2_iovec *iov;
+        int n = 0;
         uint16_t ciphers[3];
 
         if (reply) {
@@ -109,29 +138,24 @@ smb2_encode_encryption_context(struct smb2_context *smb2, struct smb2_pdu *pdu, 
                 ciphers[n++] = SMB2_ENCRYPTION_AES_128_CCM;
         }
 
-        data_len = PAD_TO_64BIT(2 + 2 * n);
-        len = 8 + data_len;
-        len = PAD_TO_64BIT(len);
-        buf = malloc(len);
-        if (buf == NULL) {
-                smb2_set_error(smb2, "Failed to allocate encryption context");
-                return -1;
-        }
-        memset(buf, 0, len);
-
-        iov = smb2_add_iovector(smb2, &pdu->out, buf, len, free);
-        if (iov == NULL) {
-                return -1;
-        }
-        smb2_set_uint16(iov, 0, SMB2_ENCRYPTION_CAP);
-        smb2_set_uint16(iov, 2, data_len);
-        smb2_set_uint16(iov, 8, n);
-        for (i = 0; i < n; i++) {
-                smb2_set_uint16(iov, 10 + 2 * i, ciphers[i]);
-        }
-
-        return 0;
+        /* Its DataLength counts the padding, as it always has */
+        return smb2_encode_ids_context(smb2, pdu, SMB2_ENCRYPTION_CAP,
+                                       ciphers, n, PAD_TO_64BIT(2 + 2 * n));
 }
+
+#ifdef HAVE_OPENSSL
+/* AES-GMAC first, then AES-CMAC: MS-SMB2 2.2.3.1.7 */
+static int
+smb2_encode_signing_context(struct smb2_context *smb2, struct smb2_pdu *pdu)
+{
+        static const uint16_t algorithms[] = {
+                SMB2_SIGNING_AES_GMAC, SMB2_SIGNING_AES_CMAC,
+        };
+
+        return smb2_encode_ids_context(smb2, pdu, SMB2_SIGNING_CAP,
+                                       algorithms, 2, 2 + 2 * 2);
+}
+#endif
 
 static int
 smb2_encode_negotiate_request(struct smb2_context *smb2,
@@ -191,6 +215,14 @@ smb2_encode_negotiate_request(struct smb2_context *smb2,
                         }
                         req->negotiate_context_count++;
                 }
+
+                smb2->signing_algorithm = 0;
+#ifdef HAVE_OPENSSL
+                if (smb2_encode_signing_context(smb2, pdu)) {
+                        return -1;
+                }
+                req->negotiate_context_count++;
+#endif
         }
 
         smb2_set_uint16(iov, 0, SMB2_NEGOTIATE_REQUEST_SIZE);
@@ -391,6 +423,41 @@ smb2_parse_encryption_context(struct smb2_context *smb2,
         return -1;
 }
 
+#ifdef HAVE_OPENSSL
+/* One context, one algorithm, one we offered: MS-SMB2 3.2.5.2 */
+static int
+smb2_parse_signing_context(struct smb2_context *smb2,
+                           struct smb2_iovec *iov,
+                           int offset, int len)
+{
+        uint16_t count, algorithm;
+
+        if (smb2->signing_algorithm) {
+                smb2_set_error(smb2, "More than one signing context");
+                return -1;
+        }
+        if (len < 4) {
+                smb2_set_error(smb2, "Signing context too short");
+                return -1;
+        }
+        smb2_get_uint16(iov, offset, &count);
+        smb2_get_uint16(iov, offset + 2, &algorithm);
+        if (count != 1) {
+                smb2_set_error(smb2, "Server selected %d signing "
+                               "algorithms", count);
+                return -1;
+        }
+        if (algorithm != SMB2_SIGNING_AES_CMAC &&
+            algorithm != SMB2_SIGNING_AES_GMAC) {
+                smb2_set_error(smb2, "Server selected signing algorithm "
+                               "0x%04x that we did not offer", algorithm);
+                return -1;
+        }
+        smb2->signing_algorithm = algorithm;
+        return 0;
+}
+#endif
+
 static int
 smb2_parse_negotiate_contexts(struct smb2_context *smb2,
                               struct smb2_negotiate_reply *rep,
@@ -424,6 +491,13 @@ smb2_parse_negotiate_contexts(struct smb2_context *smb2,
                         }
                         break;
                 case SMB2_SIGNING_CAP:
+#ifdef HAVE_OPENSSL
+                        if (smb2_parse_signing_context(smb2, iov,
+                                                       offset + 8, len)) {
+                                return -1;
+                        }
+                        break;
+#endif
                 case SMB2_COMPRESSION_CAP:
                 case SMB2_NETNAME_NEGOTIATE_CONTEXT_ID:
                 case SMB2_TRANSPORT_CAP:

@@ -254,6 +254,8 @@ struct smb2_context {
         uint8_t serverout_key[SMB2_ENC_KEY_SIZE_MAX];
         uint8_t salt[SMB2_SALT_SIZE];
         uint16_t cypher;
+        /* The signing algorithm a 3.1.1 server picked, 0 when it sent none */
+        uint16_t signing_algorithm;
         uint8_t preauthhash[SMB2_PREAUTH_HASH_SIZE];
         /* on the list smb2_active_contexts() returns: a server's context */
         int on_active_list;
