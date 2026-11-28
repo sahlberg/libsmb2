@@ -1287,6 +1287,10 @@ void smb2_timeout_pdus(struct smb2_context *smb2)
                         struct smb2_pdu *p;
 
                         SMB2_LIST_REMOVE(&smb2->outqueue, pdu);
+                        /* Written in part: the stream cannot resume */
+                        if (pdu->out.num_done) {
+                                smb2_close_context(smb2);
+                        }
                         /*
                          * An unsent compound is still chained: like
                          * smb2_destroy_context(), fire every member's
