@@ -109,11 +109,13 @@ smb2_cmd_cancel_async(struct smb2_context *smb2,
                 /*
                  * The request being cancelled has already been marked
                  * asynchronous by an interim response, so it has to be
-                 * identified by its AsyncId (MS-SMB2 2.2.30).
+                 * identified by its AsyncId (MS-SMB2 2.2.30). The MessageId
+                 * stays the request's (MS-SMB2 3.2.4.24): it is the nonce
+                 * of an AES-GMAC signature.
                  */
                 pdu->header.flags |= SMB2_FLAGS_ASYNC_COMMAND;
                 pdu->header.async.async_id = req_pdu->header.async.async_id;
-                pdu->header.message_id = 0xffffffffffffffffULL;
+                pdu->header.message_id = req_pdu->header.message_id;
         } else {
                 /*
                  * Otherwise it is identified by the MessageId that was
