@@ -8,7 +8,9 @@
 #include "smb2.h"
 #include "libsmb2.h"
 
+#ifdef PICOW_SMB2_RANDOM
 extern "C" int picow_smb2_random(void *buf, size_t len);
+#endif
 
 int smb2_ls_sync(char* user_url)
 {
@@ -119,7 +121,9 @@ int main(void)
     TaskHandle_t task;
 
     stdio_init_all();
+#ifdef PICOW_SMB2_RANDOM
     smb2_set_random_provider(picow_smb2_random);
+#endif
 
     xTaskCreate(main_task, "MainThread", configMINIMAL_STACK_SIZE, NULL, 1, &task);
     vTaskStartScheduler();

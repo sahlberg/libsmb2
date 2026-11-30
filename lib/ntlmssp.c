@@ -56,6 +56,7 @@
 #endif
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 
 #ifdef HAVE_TIME_H
@@ -1008,8 +1009,11 @@ encode_ntlm_challenge(struct smb2_context *smb2, struct auth_data *auth_data)
          */
         if (smb2_random_bytes(auth_data->server_challenge,
                               sizeof(auth_data->server_challenge))) {
-                smb2_set_error(smb2, "Failed to draw the server challenge: "
-                               "the random source is not ready yet");
+                smb2_set_error(smb2, errno == ENOSYS ?
+                               "Failed to draw the server challenge: no random "
+                               "source (register one with smb2_set_random_provider())" :
+                               "Failed to draw the server challenge: the random "
+                               "source is not ready yet");
                 return -1;
         }
         encoder(auth_data->server_challenge, 8, auth_data);
