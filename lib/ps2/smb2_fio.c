@@ -286,6 +286,10 @@ int SMB2_devctl(iop_file_t *f, const char *devname, int cmd,
             WaitSema(rng_sema);
             r = -iop_rng_seed(&rng, arg, arglen);
             SignalSema(rng_sema);
+            /* seeded by the EE: its DRBG from now on; until then libsmb2's
+             * weak generator (SMB2_WEAK_RANDOM) */
+            if (r == 0)
+                smb2_set_random_provider(iop_random_bytes);
             break;
 
         case SMB2_DEVCTL_CONNECT:
@@ -889,7 +893,6 @@ static iop_device_t smb2dev = {
 int SMB2_initdev(void)
 {
     DelDrv(smb2dev.name);
-    smb2_set_random_provider(iop_random_bytes);
     if (AddDrv((iop_device_t *)&smb2dev))
         return MODULE_NO_RESIDENT_END;
 
