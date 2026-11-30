@@ -367,6 +367,45 @@ void smb2_destroy_url(struct smb2_url *url)
 /* Set during application startup, before the first context is used. */
 static smb2_random_provider random_provider;
 
+#ifdef SMB2_WEAK_RANDOM
+/* Not cryptographically secure: a Weyl sequence through a 32-bit integer
+ * hash, seeded from addresses and, where there is one, the clock. 32-bit
+ * arithmetic only, for the oldest console compilers. */
+static uint32_t weak_state;
+
+static int
+smb2_weak_random_bytes(void *buf, uint32_t len)
+{
+        uint8_t *p = buf;
+        uint32_t local = 0;
+
+        if (weak_state == 0) {
+                weak_state = (uint32_t)(uintptr_t)&weak_state ^
+                             ((uint32_t)(uintptr_t)&local << 7) ^
+                             (uint32_t)(uintptr_t)buf;
+#ifdef HAVE_TIME_H
+                weak_state ^= (uint32_t)time(NULL) * 2654435761U;
+#endif
+                weak_state |= 1;
+        }
+        while (len) {
+                uint32_t z = (weak_state += 0x9e3779b9U);
+                int i;
+
+                z ^= z >> 16;
+                z *= 0x7feb352dU;
+                z ^= z >> 15;
+                z *= 0x846ca68bU;
+                z ^= z >> 16;
+                for (i = 0; i < 4 && len; i++, len--) {
+                        *p++ = (uint8_t)z;
+                        z >>= 8;
+                }
+        }
+        return 0;
+}
+#endif
+
 void
 smb2_set_random_provider(smb2_random_provider provider)
 {
@@ -529,6 +568,8 @@ smb2_random_bytes(void *buf, uint32_t len)
                 len -= chunk;
         }
         return 0;
+#elif defined(SMB2_WEAK_RANDOM)
+        return smb2_weak_random_bytes(p, len);
 #else
         errno = ENOSYS;
         return -1;

@@ -554,7 +554,19 @@ struct smb2_pdu *smb2_find_pdu(struct smb2_context *smb2, uint64_t message_id);
 void smb2_add_active_context(struct smb2_context *smb2);
 void smb2_free_iovector(struct smb2_context *smb2, struct smb2_io_vectors *v);
 
-/* Fill the entire buffer from a cryptographic source or return -1 with errno set. */
+/* Game consoles without a system random source libsmb2 knows. On these,
+ * smb2_random_bytes() falls back to a generator that is not
+ * cryptographically secure, unless the application registers a provider:
+ * enough to keep challenges and nonces from repeating on a home network. */
+#if defined(__PS2__) || defined(__DREAMCAST__) || defined(_XBOX) || \
+    defined(__gamecube__) || defined(__wii__) || defined(__WIIU__) || \
+    defined(__NDS__)
+#define SMB2_WEAK_RANDOM 1
+#endif
+
+/* Fill the entire buffer from a cryptographic source (on SMB2_WEAK_RANDOM
+ * consoles without a provider, from the weak generator) or return -1 with
+ * errno set. */
 int smb2_random_bytes(void *buf, uint32_t len);
 int smb2_random_nonce(struct smb2_context *smb2, void *buf, int use_gcm);
 

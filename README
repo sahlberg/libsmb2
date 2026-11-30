@@ -271,6 +271,12 @@ See https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/sy
 
 Vita, PlayStation 3 PPU and PlayStation 4 use their system random services.
 
+Game consoles without a system random source libsmb2 knows (PlayStation 2,
+Dreamcast, Xbox, Xbox 360, GameCube, Wii, Wii U and Nintendo DS) fall back to
+a generator that is not cryptographically secure, seeded from addresses and
+the clock. That keeps challenges and nonces from repeating on a home network
+but does not make them unpredictable. Register a provider to replace it.
+
 On the RP2040 Pico W, supply a cryptographic generator seeded from hardware
 entropy, or a secure element. The SDK's pico_rand uses a non-cryptographic
 PRNG with configurable entropy inputs. AmigaOS 3, AROS and other ports
@@ -340,13 +346,13 @@ Then to build libsmb2, run
   $ make -f Makefile.platform clean  
   $ make -f Makefile.platform ps2_irx_install
 
-Before SMB2_DEVCTL_CONNECT, seed the smb2man.irx driver's SHA-256 HMAC_DRBG
-from the EE. Generate SMB2_ENTROPY_SEED_SIZE fresh cryptographically random
-bytes (32 bytes of entropy and a 16-byte nonce), then call
+To use the smb2man.irx driver's SHA-256 HMAC_DRBG, seed it from the EE before
+SMB2_DEVCTL_CONNECT. Generate SMB2_ENTROPY_SEED_SIZE fresh cryptographically
+random bytes (32 bytes of entropy and a 16-byte nonce), then call
 fileXioDevctl("smb:", SMB2_DEVCTL_SET_ENTROPY, seed, sizeof(seed), NULL, 0).
 Repeat after reloading the driver. The same command can reseed a running
-driver with fresh input. A connection attempted before seeding returns -EAGAIN.
-Existing EE clients must add this initialization before using the updated IRX.
+driver with fresh input. Until it is seeded, the driver uses libsmb2's weak
+generator for consoles (see Randomness on embedded targets).
 
 PlayStation 3
 -------------
