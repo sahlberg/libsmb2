@@ -271,17 +271,16 @@ See https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/sy
 
 Vita, PlayStation 3 PPU and PlayStation 4 use their system random services.
 
-Game consoles without a system random source libsmb2 knows (PlayStation 2,
-Dreamcast, Xbox, Xbox 360, GameCube, Wii, Wii U and Nintendo DS) fall back to
-a generator that is not cryptographically secure, seeded from addresses and
-the clock. That keeps challenges and nonces from repeating on a home network
+Game consoles and retro computers without a system random source libsmb2
+knows (PlayStation 2, Dreamcast, Xbox, Xbox 360, GameCube, Wii, Wii U,
+Nintendo DS, AmigaOS 3 and AROS) fall back to a generator that is not
+cryptographically secure, seeded from addresses and the clock. That keeps challenges and nonces from repeating on a home network
 but does not make them unpredictable. Register a provider to replace it.
 
 On the RP2040 Pico W, supply a cryptographic generator seeded from hardware
 entropy, or a secure element. The SDK's pico_rand uses a non-cryptographic
-PRNG with configurable entropy inputs. AmigaOS 3, AROS and other ports
-without a native source can use the same callback to integrate a system or
-application cryptography provider. Context creation fails with ENOSYS until
+PRNG with configurable entropy inputs. Ports without a native source can use
+the same callback to integrate a system or application cryptography provider. Context creation fails with ENOSYS until
 one is available. For example, an application using a seeded OpenSSL or
 AmiSSL provider can install the following wrapper during startup:
 
