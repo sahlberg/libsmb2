@@ -10,6 +10,7 @@ on:
       - 'include/esp/**'
       - 'lib/init.c'
       - 'idf_component.yml'
+      - 'README'
 
 jobs:
   build:
@@ -49,4 +50,53 @@ jobs:
           idf.py build
           xtensa-esp32-elf-nm build/esp-idf/libsmb2/liblibsmb2.a |
             grep ' U esp_wifi_force_wakeup_acquire$'
+          BUILD
+
+  # Without the Wi-Fi RF wake lock: an SDK before 4.4.7 on an ESP32, and a
+  # chip without Wi-Fi. libsmb2 reads the hardware generator as it is.
+  fallback:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { sdk: '4.4.6', target: esp32, nm: xtensa-esp32-elf-nm }
+          - { sdk: '5.1.2', target: esp32h2, nm: riscv32-esp-elf-nm }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and link the component (${{ matrix.target }}, ESP-IDF ${{ matrix.sdk }})
+        run: |
+          docker run --rm -i -e TARGET=${{ matrix.target }} -e NM=${{ matrix.nm }} \
+            -v "$PWD:/src/libsmb2:ro" "espressif/idf:v${{ matrix.sdk }}" bash -se <<'BUILD'
+          project=/tmp/smb2-idf
+          mkdir -p "$project/components" "$project/main"
+          ln -s /src/libsmb2 "$project/components/libsmb2"
+          cd "$project"
+          cat > CMakeLists.txt <<'CMAKE'
+          cmake_minimum_required(VERSION 3.16)
+          include($ENV{IDF_PATH}/tools/cmake/project.cmake)
+          project(smb2_idf_test)
+          CMAKE
+          echo 'idf_component_register(SRCS main.c REQUIRES libsmb2)' > main/CMakeLists.txt
+          cat > main/main.c <<'C'
+          #include <stdint.h>
+          #include <time.h>
+          #include <smb2/smb2.h>
+          #include <smb2/libsmb2.h>
+          void app_main(void)
+          {
+                  struct smb2_context *smb2 = smb2_init_context();
+                  if (smb2) {
+                          smb2_destroy_context(smb2);
+                  }
+          }
+          C
+          idf.py set-target "$TARGET"
+          idf.py build
+          "$NM" build/esp-idf/libsmb2/liblibsmb2.a > /tmp/syms
+          grep ' U esp_fill_random$' /tmp/syms
+          if grep ' U esp_wifi_force_wakeup_acquire$' /tmp/syms; then
+            echo "the wake lock is not there on this SDK or chip" >&2
+            exit 1
+          fi
           BUILD
