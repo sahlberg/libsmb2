@@ -204,13 +204,22 @@ smb2_utf8_to_utf16(const char *utf8)
         return utf16;
 }
 
+/* The code unit at utf16, which may be unaligned in a reply buffer */
+static uint32_t
+utf16_unit(const uint16_t *utf16)
+{
+        const uint8_t *b = (const uint8_t *)(const void *)utf16;
+
+        return (uint32_t)b[0] | ((uint32_t)b[1] << 8);
+}
+
 static int
 utf16_size(const uint16_t *utf16, size_t utf16_len)
 {
         int length = 0;
         const uint16_t *utf16_end = utf16 + utf16_len;
         while (utf16 < utf16_end) {
-                uint32_t code = le16toh(*utf16++);
+                uint32_t code = utf16_unit(utf16++);
 
                 if (code < 0x80) {
                         length += 1; /* One UTF-16 code unit maps to one UTF-8 code unit */
@@ -224,7 +233,7 @@ utf16_size(const uint16_t *utf16, size_t utf16_len)
                                 return length + 3; /* Replacement char */
                         }
 
-                        trail = le16toh(*utf16);
+                        trail = utf16_unit(utf16);
                         if (trail - 0xdc00 < 0x400) { /* Check that 0xdc00 <= trail < 0xe000 */
                                 code = 0x10000 + ((code & 0x3ff) << 10) + (trail & 0x3ff);
                                 if (code < 0x10000) {
@@ -264,7 +273,7 @@ smb2_utf16_to_utf8(const uint16_t *utf16, size_t utf16_len)
 
         utf16_end = utf16 + utf16_len;
         while (utf16 < utf16_end) {
-                uint32_t code = le16toh(*utf16++);
+                uint32_t code = utf16_unit(utf16++);
 
                 if (code < 0x80) {
                         *tmp++ = code; /* One UTF-16 code unit maps to one UTF-8 code unit */
@@ -282,7 +291,7 @@ smb2_utf16_to_utf8(const uint16_t *utf16, size_t utf16_len)
                                 return str;
                         }
 
-                        trail = le16toh(*utf16);
+                        trail = utf16_unit(utf16);
                         if (trail - 0xdc00 < 0x400) { /* Check that 0xdc00 <= trail < 0xe000 */
                                 code = 0x10000 + ((code & 0x3ff) << 10) + (trail & 0x3ff);
                                 if (code < 0x10000) {
