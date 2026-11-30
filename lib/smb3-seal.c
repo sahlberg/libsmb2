@@ -51,6 +51,7 @@
 #include <sys/time.h>
 #endif
 
+#include <errno.h>
 #include <stdio.h>
 
 #include "compat.h"
@@ -153,8 +154,11 @@ smb3_encrypt_pdu(struct smb2_context *smb2,
          * random().
          */
         if (smb2_random_nonce(smb2, &pdu->crypt[20], SMB3_GCM(smb2))) {
-                smb2_set_error(smb2, "Failed to draw the encryption nonce: "
-                               "the random source is not ready yet");
+                smb2_set_error(smb2, errno == ENOSYS ?
+                               "Failed to draw the encryption nonce: no random "
+                               "source (register one with smb2_set_random_provider())" :
+                               "Failed to draw the encryption nonce: the random "
+                               "source is not ready yet");
                 return -1;
         }
         u32 = htole32(spl - 52);

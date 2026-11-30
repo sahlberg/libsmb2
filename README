@@ -256,6 +256,8 @@ If you want build libraries with Kerberos support, execute this script instead:
 Randomness on embedded targets
 ------------------------------
 Authentication and encryption require a cryptographically secure random source.
+Where libsmb2 has none, smb2_init_context() returns NULL with errno ENOSYS,
+smb2_serve_port() returns -ENOSYS, and the build prints a message saying so.
 On targets without a built-in source, register a provider with
 smb2_set_random_provider() during single-threaded startup, before creating a
 context or starting the server. The provider must fill the entire buffer on
@@ -264,9 +266,10 @@ source is still seeding. A failure rejects the operation that needs randomness.
 
 When ESP-IDF provides a Wi-Fi RF wake lock (4.4.7+, 5.0.6+, 5.1.2+),
 libsmb2 takes it around each esp_fill_random() call. Start Wi-Fi first.
-On older SDKs, a provider can call esp_fill_random() while the application
-keeps a documented hardware entropy source active. Ethernet-only deployments
-can supply a CSPRNG seeded while hardware entropy is available.
+Without Wi-Fi, or on older SDKs, libsmb2 calls esp_fill_random() as it is:
+truly random while an entropy source is on (Wi-Fi, Bluetooth or
+bootloader_random_enable()), pseudo-random otherwise. Register a provider
+for anything stronger.
 See https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/random.html
 
 Vita, PlayStation 3 PPU and PlayStation 4 use their system random services.
@@ -274,15 +277,20 @@ Vita, PlayStation 3 PPU and PlayStation 4 use their system random services.
 Game consoles and retro computers without a system random source libsmb2
 knows (PlayStation 2, Dreamcast, Xbox, Xbox 360, GameCube, Wii, Wii U,
 Nintendo DS, AmigaOS 3 and AROS) fall back to a generator that is not
-cryptographically secure, seeded from addresses and the clock. That keeps challenges and nonces from repeating on a home network
-but does not make them unpredictable. Register a provider to replace it.
+cryptographically secure, seeded from addresses and the clock. That keeps
+challenges and nonces from repeating on a home network but does not make
+them unpredictable. Register a provider to replace it.
 
-On the RP2040 Pico W, supply a cryptographic generator seeded from hardware
-entropy, or a secure element. The SDK's pico_rand uses a non-cryptographic
-PRNG with configurable entropy inputs. Ports without a native source can use
-the same callback to integrate a system or application cryptography provider. Context creation fails with ENOSYS until
-one is available. For example, an application using a seeded OpenSSL or
-AmiSSL provider can install the following wrapper during startup:
+On the Raspberry Pi Pico W and Pico 2 W, libsmb2 uses the SDK's pico_rand:
+the RP2350's hardware TRNG on a Pico 2 W; on a Pico W (RP2040), its ring
+oscillator's random bit mixed with timers and the board ID, which the SDK
+does not call cryptographically secure. Register a provider for anything
+stronger.
+
+Ports without a native source can use the same callback to integrate a
+system or application cryptography provider; context creation fails with
+ENOSYS until one is available. For example, an application using a seeded
+OpenSSL or AmiSSL provider can install the following wrapper during startup:
 
     #include <errno.h>
     #include <limits.h>

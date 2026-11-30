@@ -6226,6 +6226,18 @@ int smb2_serve_port(struct smb2_server *server, const int max_connections, smb2_
         static time_t credential_renewal_time = 0;
 #endif
 
+        /* Without a random source no client can ever be served (each
+         * context fails with ENOSYS): fail here, not by dropping every
+         * connection. A source still seeding (EAGAIN) only rejects
+         * connections until it is ready. */
+        {
+                uint8_t probe;
+
+                if (smb2_random_bytes(&probe, 1) && errno == ENOSYS) {
+                        return -ENOSYS;
+                }
+        }
+
         if (!server->max_transact_size) {
                 server->max_transact_size = 0x100000;
                 server->max_read_size = 0x100000;

@@ -17,9 +17,11 @@ set(WIFI_PASSWORD wifi_name)
 # Put in the URL of the server/share you want to see the directory of
 set(SMB2_URL smb://myserver.lan/myshare)
 
+# Optional: a C source implementing picow_smb2_random(), to replace libsmb2's
+# default random source (the SDK's pico_rand)
 set(SMB2_RANDOM_PROVIDER_SOURCE "" CACHE FILEPATH "C source implementing picow_smb2_random")
-if(NOT EXISTS "${SMB2_RANDOM_PROVIDER_SOURCE}" OR IS_DIRECTORY "${SMB2_RANDOM_PROVIDER_SOURCE}")
-    message(FATAL_ERROR "Set SMB2_RANDOM_PROVIDER_SOURCE to a board-specific secure random provider (see README.md)")
+if(SMB2_RANDOM_PROVIDER_SOURCE AND (NOT EXISTS "${SMB2_RANDOM_PROVIDER_SOURCE}" OR IS_DIRECTORY "${SMB2_RANDOM_PROVIDER_SOURCE}"))
+    message(FATAL_ERROR "SMB2_RANDOM_PROVIDER_SOURCE is not a file: ${SMB2_RANDOM_PROVIDER_SOURCE}")
 endif()
 
 # No other configuration needed, below this
@@ -44,7 +46,12 @@ set(PROJECT_NAME smb2-ls-sync)
 project(${PROJECT_NAME} C CXX ASM)
 
 # Application, including in the FreeRTOS-Kernel
-add_executable(${PROJECT_NAME} main.cpp "${SMB2_RANDOM_PROVIDER_SOURCE}")
+if(SMB2_RANDOM_PROVIDER_SOURCE)
+    add_executable(${PROJECT_NAME} main.cpp "${SMB2_RANDOM_PROVIDER_SOURCE}")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE PICOW_SMB2_RANDOM=1)
+else()
+    add_executable(${PROJECT_NAME} main.cpp)
+endif()
 
 # Build the app
 include_directories(

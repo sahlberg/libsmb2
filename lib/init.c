@@ -121,6 +121,17 @@ extern int32_t sceRandomGetRandomNumber(uint8_t *buf, size_t size);
 #include <esp_wifi.h>
 #endif
 #endif
+#ifndef SMB2_ESP_WIFI_RANDOM
+/* Without Wi-Fi, or on older SDKs: the hardware generator as it is. */
+#define SMB2_ESP_HW_RANDOM 1
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(4, 4, 0)
+#include <esp_random.h>
+#else
+#include <esp_system.h>
+#endif
+#endif
+#elif defined(SMB2_PICO_RAND)
+#include <pico/rand.h>
 #endif
 
 #include "smb2.h"
@@ -471,6 +482,26 @@ smb2_random_bytes(void *buf, uint32_t len)
                 return -1;
         }
         return 0;
+#elif defined(SMB2_ESP_HW_RANDOM)
+        /* Truly random while an entropy source is on (Wi-Fi, Bluetooth or
+         * bootloader_random_enable()), pseudo-random otherwise: still far
+         * better than failing, or than the consoles' fallback. */
+        esp_fill_random(p, len);
+        return 0;
+#elif defined(SMB2_PICO_RAND)
+        /* The SDK's pico_rand: the RP2350's TRNG (Pico 2 W); on the RP2040
+         * (Pico W), its ring oscillator's random bit mixed with timers and
+         * the board ID. */
+        while (len) {
+                uint32_t r = get_rand_32();
+                int i;
+
+                for (i = 0; i < 4 && len; i++, len--) {
+                        *p++ = (uint8_t)r;
+                        r >>= 8;
+                }
+        }
+        return 0;
 #elif defined(__amigaos4__)
         return smb2_amiga_random_bytes(p, len);
 #elif defined(__SWITCH__) || defined(__3DS__)
@@ -571,6 +602,7 @@ smb2_random_bytes(void *buf, uint32_t len)
 #elif defined(SMB2_WEAK_RANDOM)
         return smb2_weak_random_bytes(p, len);
 #else
+#pragma message("libsmb2: no random source known for this platform: smb2_init_context() fails with ENOSYS unless the application registers one with smb2_set_random_provider()")
         errno = ENOSYS;
         return -1;
 #endif
