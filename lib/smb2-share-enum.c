@@ -622,8 +622,11 @@ share_enum_got_data(struct share_enum *se, const uint8_t *data, size_t len)
                 se->rbuf = nbuf;
                 se->rcap = cap;
         }
-        memcpy(se->rbuf + se->rlen, data, len);
-        se->rlen += len;
+        if (len > 0) {
+                /* rbuf is still NULL before the first non-empty reply */
+                memcpy(se->rbuf + se->rlen, data, len);
+                se->rlen += len;
+        }
 
         /* walk the fragments received so far */
         while (1) {
