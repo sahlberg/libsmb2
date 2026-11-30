@@ -117,6 +117,7 @@ extern int32_t sceRandomGetRandomNumber(uint8_t *buf, size_t size);
     (ESP_IDF_VERSION_MAJOR == 5 && ESP_IDF_VERSION_MINOR == 0 && ESP_IDF_VERSION_PATCH >= 6) || \
     (ESP_IDF_VERSION_MAJOR == 4 && ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(4, 4, 7))
 #define SMB2_ESP_WIFI_RANDOM 1
+#include <esp_log.h>
 #include <esp_random.h>
 #include <esp_wifi.h>
 #endif
@@ -473,6 +474,15 @@ smb2_random_bytes(void *buf, uint32_t len)
 #elif defined(SMB2_ESP_WIFI_RANDOM)
         /* Keep RF entropy enabled for the entire hardware RNG read. */
         if (esp_wifi_force_wakeup_acquire() != ESP_OK) {
+                static int warned;
+
+                if (!warned) {
+                        warned = 1;
+                        ESP_LOGW("libsmb2", "no random source: Wi-Fi is not "
+                                 "started (an Ethernet-only board?): start "
+                                 "Wi-Fi first, or register one with "
+                                 "smb2_set_random_provider()");
+                }
                 errno = EAGAIN;
                 return -1;
         }

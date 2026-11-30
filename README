@@ -265,7 +265,9 @@ success and return a positive errno value on failure. Use EAGAIN while a
 source is still seeding. A failure rejects the operation that needs randomness.
 
 When ESP-IDF provides a Wi-Fi RF wake lock (4.4.7+, 5.0.6+, 5.1.2+),
-libsmb2 takes it around each esp_fill_random() call. Start Wi-Fi first.
+libsmb2 takes it around each esp_fill_random() call. Start Wi-Fi first:
+until then contexts fail with EAGAIN and libsmb2 logs a warning saying so.
+An Ethernet-only board with Wi-Fi never started needs a provider.
 Without Wi-Fi, or on older SDKs, libsmb2 calls esp_fill_random() as it is:
 truly random while an entropy source is on (Wi-Fi, Bluetooth or
 bootloader_random_enable()), pseudo-random otherwise. Register a provider
