@@ -474,17 +474,21 @@ smb2_random_bytes(void *buf, uint32_t len)
 #elif defined(SMB2_ESP_WIFI_RANDOM)
         /* Keep RF entropy enabled for the entire hardware RNG read. */
         if (esp_wifi_force_wakeup_acquire() != ESP_OK) {
+                /* Wi-Fi not started (an Ethernet-only board): the hardware
+                 * generator as it is, pseudo-random without an entropy
+                 * source, rather than failing. */
                 static int warned;
 
                 if (!warned) {
                         warned = 1;
-                        ESP_LOGW("libsmb2", "no random source: Wi-Fi is not "
-                                 "started (an Ethernet-only board?): start "
-                                 "Wi-Fi first, or register one with "
+                        ESP_LOGW("libsmb2", "Wi-Fi is not started (an "
+                                 "Ethernet-only board?): random bytes are "
+                                 "pseudo-random; start Wi-Fi first, or "
+                                 "register a source with "
                                  "smb2_set_random_provider()");
                 }
-                errno = EAGAIN;
-                return -1;
+                esp_fill_random(p, len);
+                return 0;
         }
         esp_fill_random(p, len);
         if (esp_wifi_force_wakeup_release() != ESP_OK) {
