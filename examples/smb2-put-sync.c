@@ -20,6 +20,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #if !defined(__amigaos4__) && !defined(__AMIGA__) && !defined(__AROS__)
 #include <poll.h>
 #endif
+#include <getopt.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -32,13 +33,14 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #include "libsmb2.h"
 #include "libsmb2-raw.h"
 
-uint8_t buf[256 * 1024];
 uint32_t pos;
 
 int usage(void)
 {
         fprintf(stderr, "Usage:\n"
-                "smb2-put-sync <file> <smb2-url>\n\n"
+                "smb2-put-sync [--chunksize <bytes>] <file> <smb2-url>\n\n"
+                "--chunksize, -c  bytes read and written at a time "
+                "(default 1024)\n\n"
                 "URL format: "
                 "smb://[<domain;][<username>@]<host>[:<port>]/<share>/<path>\n");
         exit(1);
@@ -49,11 +51,37 @@ int main(int argc, char *argv[])
         struct smb2_context *smb2;
         struct smb2_url *url;
         struct smb2fh *fh;
+        static const struct option long_opts[] = {
+                { "chunksize", required_argument, NULL, 'c' },
+                { NULL, 0, NULL, 0 }
+        };
+        size_t chunksize = 1024;
+        uint8_t *buf;
         int count;
         int fd;
+        int c;
 
-        if (argc < 2) {
+        while ((c = getopt_long(argc, argv, "c:", long_opts, NULL)) != -1) {
+                switch (c) {
+                case 'c':
+                        chunksize = strtoul(optarg, NULL, 0);
+                        if (chunksize == 0) {
+                                usage();
+                        }
+                        break;
+                default:
+                        usage();
+                }
+        }
+        if (argc - optind < 2) {
                 usage();
+        }
+        argv += optind - 1;
+
+        buf = malloc(chunksize);
+        if (buf == NULL) {
+                fprintf(stderr, "Failed to allocate %zu bytes\n", chunksize);
+                exit(10);
         }
 
         fd = open(argv[1], O_RDONLY);
@@ -92,8 +120,20 @@ int main(int argc, char *argv[])
 		exit(10);
         }
 
-        while ((count = read(fd, buf, 1024)) > 0) {
-                smb2_write(smb2, fh, buf, count);
+        while ((count = read(fd, buf, chunksize)) > 0) {
+                int written = 0;
+
+                while (written < count) {
+                        int n = smb2_write(smb2, fh, buf + written,
+                                           count - written);
+
+                        if (n <= 0) {
+                                printf("smb2_write failed. %s\n",
+                                       smb2_get_error(smb2));
+                                exit(10);
+                        }
+                        written += n;
+                }
         };
 
         close(fd);
