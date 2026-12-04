@@ -7,13 +7,14 @@ if BUILD_POSIX_UTILS
 endif
 
 SUBDIRS = include lib $(LIBDCERPC_SUBDIR) $(MAYBE_UTILS) . $(MAYBE_EXAMPLES)
-DIST_SUBDIRS = include lib $(LIBDCERPC_SUBDIR) utils examples
+DIST_SUBDIRS = include lib $(LIBDCERPC_SUBDIR) utils examples tests
 ACLOCAL_AMFLAGS = -I m4
 
 pkgconfigdir = $(libdir)/pkgconfig
 pkgconfig_DATA = libsmb2.pc
 
 EXTRA_DIST = \
+	LICENCE-LGPL-2.1.txt \
 	libsmb2.pc.in
 
 test: all
