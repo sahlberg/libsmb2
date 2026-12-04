@@ -2,15 +2,12 @@ if ENABLE_EXAMPLES
     MAYBE_EXAMPLES = examples
 endif
 
-if BUILD_LIBDCERPC
-    MAYBE_LIBDCERPC = libdcerpc
-endif
-
 if BUILD_POSIX_UTILS
     MAYBE_UTILS = utils
 endif
 
-SUBDIRS = include lib $(MAYBE_LIBDCERPC) $(MAYBE_UTILS) . $(MAYBE_EXAMPLES)
+SUBDIRS = include lib $(LIBDCERPC_SUBDIR) $(MAYBE_UTILS) . $(MAYBE_EXAMPLES)
+DIST_SUBDIRS = include lib $(LIBDCERPC_SUBDIR) utils examples
 ACLOCAL_AMFLAGS = -I m4
 
 pkgconfigdir = $(libdir)/pkgconfig

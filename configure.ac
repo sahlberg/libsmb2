@@ -159,11 +159,18 @@ dnl  libdcerpc (full DCE/RPC) is a separate project in the libdcerpc/
 dnl  subdirectory with its own configure, version and releases. It is
 dnl  Linux and FreeBSD only for now, and can never be built on Windows since its
 dnl  symbols collide with Microsoft RPC. When enabled, it is configured
-dnl  against this uninstalled libsmb2.
+dnl  against this uninstalled libsmb2. A libsmb2 tree without the libdcerpc/
+dnl  directory builds without it.
 AC_ARG_ENABLE([libdcerpc],
               [AS_HELP_STRING([--disable-libdcerpc],
                               [Do not build libdcerpc (Linux and FreeBSD only)])])
 
+AS_IF([test ! -d "$srcdir/libdcerpc"], [
+    AS_IF([test "x$enable_libdcerpc" = "xyes"], [
+        AC_MSG_ERROR([--enable-libdcerpc given but there is no libdcerpc/ directory])
+    ])
+    enable_libdcerpc=no
+])
 case $host in
   *linux*|*freebsd*)
     ;;
@@ -179,10 +186,14 @@ AS_IF([test "x$enable_libdcerpc" != "xno"], [
     smb2_abs_srcdir=`cd "$srcdir" && pwd`
     ac_configure_args="$ac_configure_args 'LIBSMB2_CFLAGS=-I$smb2_abs_srcdir/include' 'LIBSMB2_LIBS=$ac_pwd/lib/libsmb2.la'"
     AC_CONFIG_SUBDIRS([libdcerpc])
+    LIBDCERPC_SUBDIR=libdcerpc
 ], [
     AC_MSG_NOTICE([libdcerpc disabled])
+    LIBDCERPC_SUBDIR=
 ])
-AM_CONDITIONAL([BUILD_LIBDCERPC], [test "x$enable_libdcerpc" != "xno"])
+dnl  Substituted rather than set under an automake conditional: automake
+dnl  insists that every directory named in Makefile.am exists.
+AC_SUBST([LIBDCERPC_SUBDIR])
 
 dnl  SMB2 over QUIC (the "quic" URL argument) uses the Linux kernel QUIC module
 dnl  for the transport and libquic (on top of gnutls) for the TLS 1.3

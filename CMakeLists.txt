@@ -93,8 +93,10 @@ endif()
 
   # Full DCE/RPC is a separate project (libdcerpc/) with its own version
   # and releases. It is Linux and FreeBSD only for now, and can never be
-  # built on Windows since its symbols collide with Microsoft RPC.
-  if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$" OR ESP_PLATFORM OR PICO_BOARD OR IOP OR BUILD_IRX)
+  # built on Windows since its symbols collide with Microsoft RPC. A
+  # libsmb2 tree without the libdcerpc/ directory builds without it.
+  if(NOT CMAKE_SYSTEM_NAME MATCHES "^(Linux|FreeBSD)$" OR ESP_PLATFORM OR PICO_BOARD OR IOP OR BUILD_IRX
+     OR NOT EXISTS "${PROJECT_SOURCE_DIR}/libdcerpc/CMakeLists.txt")
     set(ENABLE_LIBDCERPC OFF)
   else()
     option(ENABLE_LIBDCERPC "Build libdcerpc (full DCE/RPC; depends on libsmb2)" ON)
