@@ -8,14 +8,17 @@ libsmb2_la_CPPFLAGS = -I$(abs_top_srcdir)/include \
 
 libsmb2_la_SOURCES = \
 	aes.h \
+	aes_reference.h \
 	aes_reference.c \
 	aes.c \
 	aes128ccm-private.h aes128ccm.h \
+	aes_apple.h \
 	aes_apple.c \
 	aes128ccm.c \
 	aes-armv8.h \
 	aes-armv8.c \
 	alloc.c \
+	asn1-ber.h \
 	asn1-ber.c \
 	compat.c \
 	compat.h \
@@ -71,6 +74,7 @@ libsmb2_la_SOURCES = \
 	smb2-signing.h \
 	smb2-signing.c \
 	socket.c \
+	spnego-wrapper.h \
 	spnego-wrapper.c \
 	sync.c \
 	timestamps.c \
