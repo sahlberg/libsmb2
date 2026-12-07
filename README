@@ -51,6 +51,13 @@ libdcerpc is Linux and FreeBSD only for now. It is never built on Windows
 (native or MinGW): its symbols collide with Microsoft's own RPC libraries. On
 other platforms, only share enumeration in libsmb2 is available.
 
+Language bindings
+=================
+Python bindings for libsmb2 are available as a separate project and can be
+installed from PyPI: https://pypi.org/project/libsmb2/
+Source code: https://github.com/RidaShamasneh/libsmb2-python
+
+
 Libsmb2 implements a synchronous API for running an SMB server. You could
 run an async server if you implement the main loop yourself however
 
