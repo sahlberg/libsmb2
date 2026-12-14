@@ -73,7 +73,6 @@
 /* buf is handed out for structures with 64-bit fields: keep it as
  * aligned as calloc() returns it, also where pointers are 32 bits. */
 union smb2_alloc_align {
-        long double ld;
         uint64_t u64;
         void *ptr;
 };
