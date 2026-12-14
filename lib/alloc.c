@@ -70,17 +70,25 @@
         const typeof( ((type *)0)->member ) *__mptr = (ptr);    \
         (type *)(void *)( (char *)__mptr - offsetof(type,member) );})
 
+/* buf is handed out for structures with 64-bit fields: keep it as
+ * aligned as calloc() returns it, also where pointers are 32 bits. */
+union smb2_alloc_align {
+        long double ld;
+        uint64_t u64;
+        void *ptr;
+};
+
 struct smb2_alloc_entry {
         struct smb2_alloc_entry *next;
 #if 0 /* UNUSED. */
         size_t len;
 #endif
-        char buf[0];
+        union smb2_alloc_align buf[0];
 };
 
 struct smb2_alloc_header {
         struct smb2_alloc_entry *mem;
-        char buf[0];
+        union smb2_alloc_align buf[0];
 };
 
 void *
