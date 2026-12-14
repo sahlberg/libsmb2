@@ -462,11 +462,32 @@ smb2_pdu_bytes_left(struct smb2_context *smb2)
 typedef ssize_t (*read_func)(struct smb2_context *smb2,
                              const struct iovec *iov, int iovcnt);
 
+/*
+ * After a reply that was skipped rather than processed: read the next
+ * header if the chain goes on and return 1, or finish the chain and
+ * return 0. -1 on error.
+ */
+static int
+smb2_skip_to_next_element(struct smb2_context *smb2)
+{
+        if (smb2->hdr.next_command == 0) {
+                smb2->in.num_done = 0;
+                return 0;
+        }
+        smb2->recv_state = SMB2_RECV_HEADER;
+        if (smb2_add_iovector(smb2, &smb2->in, &smb2->header[0],
+                              SMB2_HEADER_SIZE, NULL) == NULL) {
+                smb2_set_error(smb2, "Too many I/O vectors when adding "
+                               "chained header");
+                return -1;
+        }
+        return 1;
+}
+
 /* SMB1 header, WordCount and ByteCount */
 #define SMB1_NEGOTIATE_MIN_SIZE 35
 
-static int smb2_read_data(struct smb2_context *smb2, read_func func,
-                          int has_xfrmhdr)
+static int smb2_read_data(struct smb2_context *smb2, read_func func)
 {
         struct iovec iov[SMB2_MAX_VECTORS] _U_;
         struct iovec *tmpiov;
@@ -754,14 +775,9 @@ read_more_data:
                          * request sometime later.
                          */
 
-                        len = smb2->spl - smb2->in.num_done;
-                        /* If we don't have a transform header we are reading
-                         * straight from the socket, and not a buffer,
-                         * so we need to take the SPL size into account.
-                         */
-                        if (!has_xfrmhdr) {
-                                len += SMB2_SPL_SIZE;
-                        }
+                        /* The rest of this element only: a compound goes
+                         * on with the next one. */
+                        len = smb2_pdu_bytes_left(smb2);
                         /*
                          * A header-only interim response (an SPL of exactly
                          * SMB2_HEADER_SIZE, which passes the SPL check
@@ -811,8 +827,11 @@ read_more_data:
                                                         pdu->cb_data);
                                         }
                                 }
-                                smb2->in.num_done = 0;
-                                return 0;
+                                switch (smb2_skip_to_next_element(smb2)) {
+                                case 0: return 0;
+                                case 1: goto read_more_data;
+                                default: return -1;
+                                }
                         }
                         /* Add padding before the next PDU */
                         smb2->recv_state = SMB2_RECV_PAD;
@@ -862,10 +881,7 @@ read_more_data:
                                 }
                                 pdu = smb2->pdu = smb2_find_pdu(smb2, smb2->hdr.message_id);
                                 if (pdu == NULL) {
-                                        len = smb2->spl - smb2->in.num_done;
-                                        if (!has_xfrmhdr) {
-                                                len += SMB2_SPL_SIZE;
-                                        }
+                                        len = smb2_pdu_bytes_left(smb2);
                                         if (len < 0 || (uint32_t)len > smb2_recv_pdu_cap(smb2)) {
                                                 smb2_set_error(smb2, "no matching PDU found");
                                                 return -1;
@@ -876,8 +892,11 @@ read_more_data:
                                          * vector for it.
                                          */
                                         if (len == 0) {
-                                                smb2->in.num_done = 0;
-                                                return 0;
+                                                switch (smb2_skip_to_next_element(smb2)) {
+                                                case 0: return 0;
+                                                case 1: goto read_more_data;
+                                                default: return -1;
+                                                }
                                         }
                                         smb2->recv_state = SMB2_RECV_UNKNOWN;
                                         {
@@ -1109,8 +1128,11 @@ read_more_data:
                  * there is no PDU associated with this and thus nothing else we need
                  * to do.
                  */
-                smb2->in.num_done = 0;
-                return 0;
+                switch (smb2_skip_to_next_element(smb2)) {
+                case 0: return 0;
+                case 1: goto read_more_data;
+                default: return -1;
+                }
         }
 
         if (smb2->in.niov < 2) {
@@ -1153,8 +1175,11 @@ read_more_data:
                                 }
                         }
                 }
-                smb2->in.num_done = 0;
-                return 0;
+                switch (smb2_skip_to_next_element(smb2)) {
+                case 0: return 0;
+                case 1: goto read_more_data;
+                default: return -1;
+                }
         }
 
         /* We don't yet have the signing key until later, once session
@@ -1288,7 +1313,7 @@ smb2_read_from_socket(struct smb2_context *smb2)
                         }
                 }
 
-                count = smb2_read_data(smb2, smb2_readv_from_socket, 0);
+                count = smb2_read_data(smb2, smb2_readv_from_socket);
                 if (count == -EAGAIN) {
                         return 0;
                 }
@@ -1319,7 +1344,7 @@ static ssize_t smb2_readv_from_buf(struct smb2_context *smb2,
 int
 smb2_read_from_buf(struct smb2_context *smb2)
 {
-        return smb2_read_data(smb2, smb2_readv_from_buf, 1);
+        return smb2_read_data(smb2, smb2_readv_from_buf);
 }
 
 static void
