@@ -176,7 +176,7 @@ smb2_parse_args(struct smb2_context *smb2, char *args)
                                 smb2_set_seal(smb2, 1);
                         }
                 } else if (!strcmp(args, "sign")) {
-                        smb2->sign = 1;
+                        smb2_set_sign(smb2, 1);
                 } else if (!strcmp(args, "ndr3264")) {
                         smb2->ndr = 0;
                 } else if (!strcmp(args, "ndr32")) {
@@ -1249,7 +1249,8 @@ void smb2_set_seal(struct smb2_context *smb2, int val)
 
 void smb2_set_sign(struct smb2_context *smb2, int val)
 {
-        smb2->sign = val;
+        smb2->sign = val ? 1 : 0;
+        smb2->sign_requested = val ? 1 : 0;
 }
 
 void smb2_set_authentication(struct smb2_context *smb2, int val)

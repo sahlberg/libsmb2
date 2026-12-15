@@ -878,11 +878,17 @@ smb3_update_preauth_hash(struct smb2_context *smb2, int niov,
         return 0;
 }
 
-/* MS-SMB2 3.2.4.2.2.2: a client that requires signing says so */
+/*
+ * MS-SMB2 3.2.4.2.2.2 and 3.2.4.2.3: a client that requires signing says so.
+ * Only the application's own requirement counts: a server that requires
+ * signing does not make the client require it. A server sets
+ * Session.SigningRequired from this bit (3.3.5.5.3), even for a guest
+ * session, which has no key to sign with.
+ */
 static uint16_t
 smb2_request_security_mode(struct smb2_context *smb2)
 {
-        if (smb2->sign) {
+        if (smb2->sign_requested) {
                 return smb2->security_mode | SMB2_NEGOTIATE_SIGNING_ENABLED |
                         SMB2_NEGOTIATE_SIGNING_REQUIRED;
         }
@@ -1020,6 +1026,30 @@ session_setup_cb(struct smb2_context *smb2, int status,
                         return;
                 }
                 smb2->seal = 1;
+                smb2->sign = 0;
+        }
+
+        /*
+         * MS-SMB2 3.2.5.3.1: a guest or anonymous session has no signing key.
+         * A guest session fails if the application asked for signing;
+         * otherwise neither kind of session is signed, even when the server
+         * requires signing. The session is anonymous when NTLMSSP went
+         * without a password (encode_ntlm_auth()): the server MAY say so
+         * with IS_NULL, and Samba does not.
+         */
+        if (rep->session_flags & SMB2_SESSION_FLAG_IS_GUEST) {
+                if (smb2->sign_requested) {
+                        smb2_close_context(smb2);
+                        smb2_set_error(smb2, "Guest session refused: signing "
+                                       "was requested");
+                        c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);
+                        free_c_data(smb2, c_data);
+                        return;
+                }
+                smb2->sign = 0;
+        }
+        if ((rep->session_flags & SMB2_SESSION_FLAG_IS_NULL) ||
+            (smb2->sec == SMB2_SEC_NTLMSSP && smb2->password == NULL)) {
                 smb2->sign = 0;
         }
 

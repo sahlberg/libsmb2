@@ -250,6 +250,10 @@ struct smb2_context {
         uint8_t seal:1;
         int8_t seal_requested;
         uint8_t sign:1;
+        /* The application asked for signing (smb2_set_sign(), "sign" in the
+         * URL): MS-SMB2's RequireMessageSigning. sign is what is in effect,
+         * which also follows what the server requires. */
+        uint8_t sign_requested:1;
         /* SMB3 encryption keys derived; sealed clients refuse plaintext from here on */
         uint8_t enc_keys_ready:1;
         /* server: the client's NEGOTIATE had an encryption context */
