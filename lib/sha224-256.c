@@ -40,6 +40,10 @@
 
 #include "sha.h"
 #include "sha-private.h"
+
+#ifdef HAVE_STRING_H
+#include <string.h>
+#endif
 /* Define the SHA shift, rotate left and rotate right macro */
 #define SHA256_SHR(bits,word)      ((word) >> (bits))
 #define SHA256_ROTL(bits,word)                         \
@@ -245,16 +249,25 @@ SHA256Input (SHA256Context * context, const uint8_t * message_array,
   if (context->Corrupted)
     return context->Corrupted;
 
-  while (length-- && !context->Corrupted)
+  /* Copy as much as fits in the block at once, and count its length once,
+   * rather than byte by byte: the signature of every message received goes
+   * through here, READ data included. */
+  while (length && !context->Corrupted)
     {
-      context->Message_Block[context->Message_Block_Index++] =
-	(*message_array & 0xFF);
+      size_t n = SHA256_Message_Block_Size - context->Message_Block_Index;
 
-      if (!SHA224_256AddLength (context, 8) &&
+      if (n > length)
+	n = length;
+      memcpy (&context->Message_Block[context->Message_Block_Index],
+	      message_array, n);
+      context->Message_Block_Index += (int_least16_t) n;
+
+      if (!SHA224_256AddLength (context, (uint32_t) n << 3) &&
 	  (context->Message_Block_Index == SHA256_Message_Block_Size))
 	SHA224_256ProcessMessageBlock (context);
 
-      message_array++;
+      message_array += n;
+      length -= n;
     }
 
   return shaSuccess;
