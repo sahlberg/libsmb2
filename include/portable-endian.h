@@ -352,8 +352,8 @@
 #elif (defined(__GNUC__) || defined(__clang__)) && defined(__BYTE_ORDER__) && \
       __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 
-/* Big-endian GCC and clang targets without a dedicated branch above:
- * classic Mac OS with Retro68, AmigaOS 3 and 4. */
+/* Big-endian GCC and clang targets without a dedicated branch above,
+ * such as classic Mac OS with Retro68. */
 #define htobe16(x) (x)
 #define htole16(x) __builtin_bswap16(x)
 #define be16toh(x) (x)
