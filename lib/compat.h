@@ -391,7 +391,7 @@ ssize_t writev(t_socket fd, const struct iovec *iov, int iovcnt);
 ssize_t readv(t_socket fd, const struct iovec *iov, int iovcnt);
 #endif
 
-#if !defined(HAVE_SOCKADDR_STORAGE)
+#if !defined(HAVE_SOCKADDR_STORAGE) && !defined(_SOCKADDR_STORAGE_DEFINED)
 /*
  * RFC 2553: protocol-independent placeholder for socket addresses
  */
