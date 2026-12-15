@@ -58,7 +58,13 @@ extern "C" {
 /* AES-256 encryption keys */
 #define SMB2_ENC_KEY_SIZE_MAX 32
 
+/* Every smb2_pdu holds two arrays of SMB2_MAX_VECTORS struct smb2_iovec,
+ * and socket.c puts arrays of as many struct iovec on the stack: a target
+ * short of memory can lower it at build time, e.g. -DSMB2_MAX_VECTORS=32.
+ * A request that needs more vectors then fails with an error. */
+#ifndef SMB2_MAX_VECTORS
 #define SMB2_MAX_VECTORS 256
+#endif
 
 struct smb2_io_vectors {
         size_t num_done;
