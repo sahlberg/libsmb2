@@ -716,6 +716,33 @@ encode_temp(struct auth_data *auth_data, uint64_t t,
         return 0;
 }
 
+/* MS-NLMP 3.1.5.1.2: with NTLMv2 the client SHOULD take Time from the
+ * MsvAvTimestamp AV pair (AvId 7) of the challenge's TargetInfo, and from its
+ * own clock only when there is none. Returns that timestamp, or t. */
+static uint64_t
+server_timestamp(const char *av, uint32_t len, uint64_t t)
+{
+        uint32_t pos = 0;
+        uint16_t id, av_len;
+        uint64_t u64;
+
+        while (pos + 4 <= len) {
+                memcpy(&id, av + pos, 2);
+                memcpy(&av_len, av + pos + 2, 2);
+                id = le16toh(id);
+                av_len = le16toh(av_len);
+                if (id == 0 || pos + 4 + av_len > len) {
+                        break;
+                }
+                if (id == 7 && av_len == 8) {
+                        memcpy(&u64, av + pos + 4, 8);
+                        return le64toh(u64);
+                }
+                pos += 4 + av_len;
+        }
+        return t;
+}
+
 static int
 encode_ntlm_auth(struct smb2_context *smb2, time_t ti,
                  struct auth_data *auth_data, char *server_challenge)
@@ -793,6 +820,7 @@ encode_ntlm_auth(struct smb2_context *smb2, time_t ti,
          * modified to add a target-name attribute
          */
         server_name_buf = (char *)&auth_data->ntlm_buf[u32];
+        t = server_timestamp(server_name_buf, server_name_len, t);
 
         if (encode_temp(auth_data, t,
                         auth_data->client_challenge, 8,
