@@ -6014,6 +6014,11 @@ ndr_encode_ptr(char *name, struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
                         goto out;
                 }
 
+                if (ptr == NULL) {
+                        dcerpc_set_error(dce, "DCERPC NULL [ref] pointer %s",
+                                         name ? name : "");
+                        return -1;
+                }
                 val = RPTR;
                 if (ndr_uint3264_coder("ReferentId", dce, pdu, iov, &val)) {
                         return -1;

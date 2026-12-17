@@ -194,6 +194,78 @@ static const char fixed_bytes_yaml[] =
         "    Data: 0102030405060708\n"
         "    After: 573785173\n";
 
+/*
+ * RefBytes: REF_BYTES { uint32 Length; [ref,size_is(Length)] uint8 *Body;
+ *                       uint32 After; }
+ * Length = 3, Body = 11 22 33, After = 0x44556677; and Length = 0 with
+ * no Body.
+ *
+ * The embedded [ref] pointer is a referent id (RPTR, the low 32 bits in
+ * NDR32) in place; max_count and the bytes are deferred to after the
+ * structure. NDR64: Body is 8-aligned, so Length is padded to 8, and the
+ * structure is padded to 24 before the deferred max_count.
+ */
+static const uint8_t ref_bytes_ndr32_le[] = {
+        0x03, 0x00, 0x00, 0x00, 0x52, 0x70, 0x74, 0x72,
+        0x77, 0x66, 0x55, 0x44, 0x03, 0x00, 0x00, 0x00,
+        0x11, 0x22, 0x33,
+};
+static const uint8_t ref_bytes_ndr32_be[] = {
+        0x00, 0x00, 0x00, 0x03, 0x72, 0x74, 0x70, 0x52,
+        0x44, 0x55, 0x66, 0x77, 0x00, 0x00, 0x00, 0x03,
+        0x11, 0x22, 0x33,
+};
+static const uint8_t ref_bytes_ndr64_le[] = {
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x52, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x52,
+        0x77, 0x66, 0x55, 0x44, 0x00, 0x00, 0x00, 0x00,
+        0x03, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x11, 0x22, 0x33,
+};
+static const uint8_t ref_bytes_ndr64_be[] = {
+        0x00, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00,
+        0x52, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x52,
+        0x44, 0x55, 0x66, 0x77, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03,
+        0x11, 0x22, 0x33,
+};
+static const uint8_t ref_bytes_empty_ndr32_le[] = {
+        0x00, 0x00, 0x00, 0x00, 0x52, 0x70, 0x74, 0x72,
+        0x77, 0x66, 0x55, 0x44, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t ref_bytes_empty_ndr32_be[] = {
+        0x00, 0x00, 0x00, 0x00, 0x72, 0x74, 0x70, 0x52,
+        0x44, 0x55, 0x66, 0x77, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t ref_bytes_empty_ndr64_le[] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x52, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x52,
+        0x77, 0x66, 0x55, 0x44, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t ref_bytes_empty_ndr64_be[] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x52, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x52,
+        0x44, 0x55, 0x66, 0x77, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static const char ref_bytes_yaml[] =
+        "RefBytes: Request\n"
+        "  Ref: \n"
+        "    Length: 3\n"
+        "    Body:\n"
+        "      - 17\n"
+        "      - 34\n"
+        "      - 51\n"
+        "    After: 1146447479\n";
+static const char ref_bytes_empty_yaml[] =
+        "RefBytes: Request\n"
+        "  Ref: \n"
+        "    Length: 0\n"
+        "    Body:\n"
+        "    After: 1146447479\n";
+
 static const struct test_case test_cases[] = {
         { "EmbeddedTail request: NDR64 trailing padding of an embedded structure",
           "EmbeddedTail",
@@ -234,6 +306,22 @@ static const struct test_case test_cases[] = {
           NULL, fixed_bytes_yaml,
           { BLOB(fixed_bytes_le), BLOB(fixed_bytes_be),
             BLOB(fixed_bytes_le), BLOB(fixed_bytes_be) },
+          0, NULL },
+        { "RefBytes request: an embedded [ref] pointer to a byte array",
+          "RefBytes",
+          codertest_RefBytes_req_coder,
+          sizeof(struct codertest_RefBytes_req),
+          NULL, ref_bytes_yaml,
+          { BLOB(ref_bytes_ndr32_le), BLOB(ref_bytes_ndr32_be),
+            BLOB(ref_bytes_ndr64_le), BLOB(ref_bytes_ndr64_be) },
+          0, NULL },
+        { "RefBytes request: an embedded [ref] pointer to an empty byte array",
+          "RefBytes",
+          codertest_RefBytes_req_coder,
+          sizeof(struct codertest_RefBytes_req),
+          NULL, ref_bytes_empty_yaml,
+          { BLOB(ref_bytes_empty_ndr32_le), BLOB(ref_bytes_empty_ndr32_be),
+            BLOB(ref_bytes_empty_ndr64_le), BLOB(ref_bytes_empty_ndr64_be) },
           0, NULL },
 };
 

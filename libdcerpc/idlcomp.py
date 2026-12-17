@@ -2132,9 +2132,10 @@ def gen_field_coder_stmts(
         )
         return lines
 
-    # size_is conformant array (unique pointer to array)
+    # size_is conformant array (unique, or [ref], pointer to array)
     if size_is is not None:
         elem = array_elem(env, f)
+        ptype = "PTR_REF" if attr_has(f.attrs, "ref") else "PTR_UNIQUE"
         lines.append(f"{indent}dcerpc_set_size_is(pdu, {var}->{size_is});")
         lines.append(
             f"{indent}if (dcerpc_pdu_direction(pdu) == DCERPC_DECODE && {var}->{size_is}) {{"
@@ -2160,12 +2161,18 @@ def gen_field_coder_stmts(
         lines.append(f"{indent}        }}")
         lines.append(f"{indent}}}")
         # A sender may point at an empty array instead of sending NULL;
-        # decode that into the (unchanged, NULL) field itself.
+        # decode that into the (unchanged, NULL) field itself. A [ref]
+        # pointer is never NULL: a NULL field with no elements is an
+        # empty array in both directions.
+        if ptype == "PTR_REF":
+            cond = f"{var}->{f.name} == NULL && {var}->{size_is} == 0"
+        else:
+            cond = (f"dcerpc_pdu_direction(pdu) == DCERPC_DECODE &&\n"
+                    f"{indent}                      {var}->{f.name} == NULL")
         lines.append(
             f'{indent}if (dcerpc_ptr_coder("{disp}", dce, pdu, iov,\n'
-            f"{indent}                     (dcerpc_pdu_direction(pdu) == DCERPC_DECODE &&\n"
-            f"{indent}                      {var}->{f.name} == NULL) ? (void *)&{var}->{f.name} : (void *){var}->{f.name},\n"
-            f"{indent}                     PTR_UNIQUE, {env.carray_coder_name(elem)})) {{\n"
+            f"{indent}                     ({cond}) ? (void *)&{var}->{f.name} : (void *){var}->{f.name},\n"
+            f"{indent}                     {ptype}, {env.carray_coder_name(elem)})) {{\n"
             f"{indent}        return -1;\n"
             f"{indent}}}"
         )

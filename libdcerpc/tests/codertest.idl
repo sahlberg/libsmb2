@@ -78,6 +78,16 @@ typedef struct {
 	uint32_t After;
 } FIXED_BYTES;
 
+/*
+ * A [ref] pointer to a conformant byte array embedded in a structure:
+ * a referent id in place, max_count and the bytes deferred after After.
+ */
+typedef struct {
+	uint32_t Length;
+	[ref,size_is(Length)] uint8_t *Body;
+	uint32_t After;
+} REF_BYTES;
+
 	[opnum(0x00)]
 	WERROR EmbeddedTail(
 		[in,ref] TAIL_OUTER *Outer
@@ -98,5 +108,10 @@ typedef struct {
 	[opnum(0x03)]
 	WERROR FixedBytes(
 		[in,ref] FIXED_BYTES *Fixed
+	);
+
+	[opnum(0x04)]
+	WERROR RefBytes(
+		[in,ref] REF_BYTES *Ref
 	);
 }
