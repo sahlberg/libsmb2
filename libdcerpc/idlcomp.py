@@ -3199,6 +3199,9 @@ def gen_function_coders(env: TypeEnv) -> str:
         lines.append("")
         lines.append("        (void)name;")
         if not in_params:
+            lines.append("        (void)dce;")
+            lines.append("        (void)pdu;")
+            lines.append("        (void)iov;")
             lines.append("        (void)ptr;")
         for p in in_params:
             lines.extend(gen_param_coder(env, p, "req", fn=fn))
@@ -3235,6 +3238,9 @@ def gen_function_coders(env: TypeEnv) -> str:
         lines.append("")
         lines.append("        (void)name;")
         if not has_rep:
+            lines.append("        (void)dce;")
+            lines.append("        (void)pdu;")
+            lines.append("        (void)iov;")
             lines.append("        (void)ptr;")
         if needs_req:
             lines.append("        if (req == NULL) {")
