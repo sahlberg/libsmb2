@@ -1,4 +1,4 @@
-bin_PROGRAMS = dcerpc epm-enum
+bin_PROGRAMS = dcerpc epm-enum oncrpc
 
 if HAVE_NCURSES
 bin_PROGRAMS += winreg-tui
@@ -17,6 +17,7 @@ AM_CPPFLAGS = \
 	-I$(top_builddir)/winreg \
 	-I$(top_builddir)/lsa \
 	-I$(top_builddir)/epm \
+	-I$(top_builddir)/oncrpc \
 	$(LIBSMB2_CFLAGS) \
 	"-D_U_=__attribute__((unused))" \
 	-DDCERPC_CODER_DIR=\"$(coderdir)\" \
@@ -28,7 +29,8 @@ coderdir = $(pkglibdir)/coders
 
 LDADD = ../libdcerpc.la $(LIBSMB2_LIBS)
 winreg_tui_LDADD = $(LDADD) -lncurses
+oncrpc_LDADD = ../oncrpc/liboncrpc.a $(LDADD)
 
-dist_man_MANS = dcerpc.1
+dist_man_MANS = dcerpc.1 oncrpc.1
 
 EXTRA_DIST = CMakeLists.txt

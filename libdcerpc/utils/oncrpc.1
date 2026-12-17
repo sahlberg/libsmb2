@@ -1,0 +1,136 @@
+.\" SPDX-License-Identifier: BSD-2-Clause
+.TH ONCRPC 1 2026-12-17 libdcerpc "User Commands"
+.SH NAME
+oncrpc \- send ONC RPC calls written in YAML to a server
+.SH SYNOPSIS
+.B oncrpc
+.RB [ \-j | \-\-json ]
+.RB [ \-H | \-\-header ]
+.RB [ \-x | \-\-hex ]
+.I rpc-url
+.RI [ request.yaml ]
+.SH DESCRIPTION
+.B oncrpc
+connects to an ONC RPC (RFC 5531) server over TCP and calls one or more
+procedures of a program.
+Each request is written in YAML.
+.B oncrpc
+encodes it as XDR (RFC 4506) after a call header with
+.B AUTH_NONE
+credentials, sends it as one record, and prints the decoded reply as
+YAML, or as JSON with
+.BR \-j .
+.PP
+The requests are read from
+.IR request.yaml ,
+or from standard input when no file is given.
+Each request starts with a line naming the interface and the procedure,
+such as
+.BR pmap3.NULL ,
+followed by its indented arguments.
+The interface may be left out, since the URL already names the program
+and its version.
+Replies always name it.
+Blank lines and lines starting with
+.B #
+are ignored.
+Several requests can be given in one input, separated by a line that
+contains only
+.BR \-\-\- .
+They are sent one at a time, in order, on the same connection.
+.PP
+Each reply is printed after a line containing
+.B YAML:
+and a
+.B \-\-\-
+line, or after a line containing
+.BR JSON: .
+When the server does not accept a call, the reply header is printed
+instead, for example with
+.B PROG_MISMATCH
+and the versions that the server supports.
+.SH OPTIONS
+.TP
+.BR \-j ", " \-\-json
+Print the replies as JSON instead of YAML.
+The requests are always YAML.
+.TP
+.BR \-H ", " \-\-header
+Also print each call, as its RPC header,
+.BR "ONC-RPC: Request" ,
+and its arguments, and the RPC header of each reply,
+.BR "ONC-RPC: Response" ,
+before the reply.
+.TP
+.BR \-x ", " \-\-hex
+Also print the XDR of each call before it is sent, and of each reply
+when it is received, without the record marks, as
+.B od \-A x \-t x1z
+prints them.
+The procedure is dumped from offset 0.
+With
+.BR \-H ,
+or for a reply the server did not accept, the RPC header is dumped too,
+and the offsets of the procedure continue after it, as with
+.BR "od \-j" .
+.SH URL
+.RS
+.nf
+rpc://\fIhost\fR[:\fIport\fR]/\fIprogram\fR/\fIversion\fR
+.fi
+.RE
+.PP
+.I host
+is a name or an address; an IPv6 address with a port is written in
+brackets.
+.I port
+is 111, the portmapper, if it is omitted.
+.I program
+is a program number, such as 100000, or a name or alias from
+.IR /etc/rpc ,
+such as
+.BR portmapper .
+.I version
+is the program version.
+.B oncrpc
+has coders for these programs:
+.TP
+.B 100000 version 3
+the portmapper (rpcbind), only
+.BR NULL .
+.SH FILES
+.TP
+.I /etc/rpc
+The program names.
+.SH EXIT STATUS
+.TP
+.B 0
+Every call succeeded.
+.TP
+.B 1
+The command line is not valid.
+.TP
+.B 9
+The URL, the program, the version or a request is not valid.
+.TP
+.B 10
+The connection or a call failed, or the server did not accept a call.
+.SH EXAMPLES
+Check that the portmapper on
+.B nfs1
+answers:
+.PP
+.RS
+.nf
+$ echo NULL: | oncrpc rpc://nfs1/portmapper/3
+YAML:
+\-\-\-
+pmap3.NULL: Response
+.fi
+.RE
+.SH NOTES
+libdcerpc is experimental, and the YAML that describes a request can
+change between releases.
+.SH SEE ALSO
+.BR dcerpc (1),
+.BR rpcinfo (8)
