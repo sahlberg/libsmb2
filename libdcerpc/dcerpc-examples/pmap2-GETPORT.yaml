@@ -1,0 +1,8 @@
+# The port of NFS version 3 over TCP, such as 2049, or 0 when it is not
+# registered. port is not used and is sent as 0.
+pmap2.GETPORT: Request
+  mapping:
+    prog: 100003
+    vers: 3
+    prot: IPPROTO_TCP
+    port: 0
