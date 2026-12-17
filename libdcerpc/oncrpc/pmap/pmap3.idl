@@ -25,6 +25,12 @@ typedef struct {
 	[ref,string,charset(UTF16)] uint16_t *r_owner;
 } rpcb;
 
+/* The registrations, a list ([RFC 1833] 2.2.1 rp__list) */
+typedef struct rp__list {
+	rpcb rpcb_map;
+	[unique] struct rp__list *rpcb_next;
+} rp__list;
+
 	[opnum(0)]
 	void NULL(void);
 
@@ -36,5 +42,11 @@ typedef struct {
 	void GETADDR(
 		[in,ref] rpcb *rpcb,
 		[out,ref,string,charset(UTF16)] uint16_t *addr
+	);
+
+	/* Every registration */
+	[opnum(4)]
+	void DUMP(
+		[out,ref] rp__list **list
 	);
 }
