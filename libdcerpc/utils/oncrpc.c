@@ -56,6 +56,7 @@ static const struct program {
 } programs[] = {
         { pmap2_PROGRAM, &pmap2_interface, pmap2_procs },
         { pmap3_PROGRAM, &pmap3_interface, pmap3_procs },
+        { pmap4_PROGRAM, &pmap4_interface, pmap4_procs },
 };
 
 static enum dcerpc_encoding output_encoding = ENCODING_YAML;

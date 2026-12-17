@@ -105,3 +105,51 @@ typedef struct rp__list {
 		[out,ref] rp__list **list
 	);
 }
+
+/* Portmapper version 4, rpcbind ([RFC 1833] 2) */
+
+[
+  uuid(546d64c7-6cfe-4db7-8c89-d77706a55e55),
+  version(4.0),
+  program(100000),
+  helpstring("Portmapper"),
+  endpoint("ncacn_np:[\\pipe\\pmap]"),
+  pointer_default(unique)
+]
+interface pmap4
+{
+
+/* A program registration ([RFC 1833] 2.1) */
+typedef struct {
+	uint32_t r_prog;
+	uint32_t r_vers;
+	[ref,string,charset(UTF16)] uint16_t *r_netid;
+	[ref,string,charset(UTF16)] uint16_t *r_addr;
+	[ref,string,charset(UTF16)] uint16_t *r_owner;
+} rpcb;
+
+/* The registrations, a list ([RFC 1833] 2.2.1 rp__list) */
+typedef struct rp__list {
+	rpcb rpcb_map;
+	[unique] struct rp__list *rpcb_next;
+} rp__list;
+
+	[opnum(0)]
+	void NULL(void);
+
+	/*
+	 * The universal address of program r_prog version r_vers on
+	 * transport r_netid, or "" if it is not registered.
+	 */
+	[opnum(3)]
+	void GETADDR(
+		[in,ref] rpcb *rpcb,
+		[out,ref,string,charset(UTF16)] uint16_t *addr
+	);
+
+	/* Every registration */
+	[opnum(4)]
+	void DUMP(
+		[out,ref] rp__list **list
+	);
+}

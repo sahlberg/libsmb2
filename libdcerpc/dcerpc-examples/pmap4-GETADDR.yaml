@@ -1,0 +1,10 @@
+# The universal address of NFS version 3 over TCP, such as
+# 192.168.1.10.8.1 for port 8 * 256 + 1 = 2049, or "" when it is not
+# registered. r_addr and r_owner are not used and are sent empty.
+pmap4.GETADDR: Request
+  rpcb:
+    r_prog: 100003
+    r_vers: 3
+    r_netid: tcp
+    r_addr:
+    r_owner:
