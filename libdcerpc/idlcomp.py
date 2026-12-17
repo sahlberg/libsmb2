@@ -816,13 +816,21 @@ def range_check_lines(attrs: List[Attr], value: str, indent: str) -> List[str]:
     ]
 
 
-def unique_string_field_lines(indent: str, disp: str, var: str,
-                              field: str) -> List[str]:
+def string_field_lines(indent: str, disp: str, var: str,
+                       f: "Field") -> List[str]:
     """
-    Coder call for a [unique] string field of a structure. A NULL field is
+    Coder call for a string field of a structure. A NULL [unique] field is
     a NULL referent (NDR) or a missing key (YAML/JSON), not "", so pass a
     NULL pointer when encoding it, as for [unique] string parameters.
     """
+    field = f.name
+    if attr_has(f.attrs, "ref"):
+        return [
+            f'{indent}if (dcerpc_ptr_coder("{disp}", dce, pdu, iov, &{var}->{field},\n'
+            f"{indent}                     PTR_REF, dcerpc_utf16z_coder)) {{\n"
+            f"{indent}        return -1;\n"
+            f"{indent}}}"
+        ]
     return [
         f"{indent}if (dcerpc_pdu_direction(pdu) == DCERPC_ENCODE &&\n"
         f"{indent}    {var}->{field} == NULL) {{\n"
@@ -2088,7 +2096,7 @@ def gen_field_coder_stmts(
 
     # string
     if env.is_string_type(f.type_name, f.stars, f.attrs) or tname in env.string_aliases:
-        lines.extend(unique_string_field_lines(indent, disp, var, f.name))
+        lines.extend(string_field_lines(indent, disp, var, f))
         return lines
 
     # [size_is(m), length_is(l)] uint8 *: unique pointer to a varying byte
@@ -2284,7 +2292,7 @@ def gen_union_case_stmts(env: TypeEnv, f: Field, var: str, indent: str) -> List[
         )
         return lines
     if env.is_string_type(f.type_name, f.stars, f.attrs):
-        lines.extend(unique_string_field_lines(indent, disp, var, f.name))
+        lines.extend(string_field_lines(indent, disp, var, f))
         return lines
     if tname in env.types and env.types[tname].kind == "enum":
         lines.append(

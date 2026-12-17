@@ -88,6 +88,15 @@ typedef struct {
 } OPTIONAL_VALUE;
 
 /*
+ * A [ref] string embedded in a structure: in NDR a referent id, and the
+ * string deferred after After; in XDR the string in place.
+ */
+typedef struct {
+	[ref,string,charset(UTF16)] uint16_t *Name;
+	uint32_t After;
+} REF_STRING;
+
+/*
  * A fixed-size byte array: 1-aligned, so Data follows Before at offset 1,
  * and After is padded to offset 12.
  */
@@ -155,5 +164,10 @@ typedef struct {
 	WERROR StringParam(
 		[in,ref,string,charset(UTF16)] uint16_t *Name,
 		[in] uint32_t After
+	);
+
+	[opnum(0x09)]
+	WERROR RefString(
+		[in,ref] REF_STRING *Ref
 	);
 }
