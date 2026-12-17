@@ -135,6 +135,7 @@ AC_CONFIG_FILES([
     winreg/Makefile
     lsa/Makefile
     epm/Makefile
+    oncrpc/Makefile
     tests/Makefile
     utils/Makefile
     libdcerpc.pc
