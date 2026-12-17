@@ -1,11 +1,11 @@
-OpenPolicy2: Request
+lsa.OpenPolicy2: Request
   SystemName: \\10.10.10.11
   ObjectAttributes:
     Length: 24
     Attributes: 0
   DesiredAccess: POLICY_VIEW_LOCAL_INFORMATION | POLICY_LOOKUP_NAMES
 ---
-LookupSids2: Request
+lsa.LookupSids2: Request
   PolicyHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-1@
@@ -21,7 +21,7 @@ LookupSids2: Request
   LookupOptions: 0
   ClientRevision: 2
 ---
-Close: Request
+lsa.Close: Request
   PolicyHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-2@

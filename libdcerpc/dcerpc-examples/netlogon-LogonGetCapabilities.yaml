@@ -1,7 +1,7 @@
 # Confirms the flags negotiated by ServerAuthenticate3. The authenticator
 # is chained from the secure channel and the PDU has to be signed, so this
 # fixed authenticator is refused with STATUS_ACCESS_DENIED (3221225506).
-LogonGetCapabilities: Request
+netlogon.LogonGetCapabilities: Request
   ServerName: \\ad-adc
   ComputerName: NLTEST1
   Authenticator: 

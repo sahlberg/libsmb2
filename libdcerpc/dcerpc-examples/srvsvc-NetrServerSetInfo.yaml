@@ -1,4 +1,4 @@
-NetrServerSetInfo: Request
+srvsvc.NetrServerSetInfo: Request
   ServerName: \\WIN16-1
   Level: SERVER_INFO_101
   ServerInfo:

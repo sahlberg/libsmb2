@@ -1,4 +1,4 @@
-Connect5: Request
+samr.Connect5: Request
   ServerName: \\10.10.10.11
   DesiredAccess: SAM_SERVER_CONNECT | SAM_SERVER_ENUMERATE_DOMAINS | SAM_SERVER_LOOKUP_DOMAIN
   InVersion: 1
@@ -7,14 +7,14 @@ Connect5: Request
       Revision: 3
       SupportedFeatures: 0
 ---
-OpenDomain: Request
+samr.OpenDomain: Request
   ServerHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-1@
   DesiredAccess: DOMAIN_LOOKUP
   DomainId: S-1-5-32
 ---
-LookupNamesInDomain: Request
+samr.LookupNamesInDomain: Request
   DomainHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-1@
@@ -24,12 +24,12 @@ LookupNamesInDomain: Request
     - Users
     - AliasDoesNotExist
 ---
-CloseHandle: Request
+samr.CloseHandle: Request
   SamHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-2@
 ---
-CloseHandle: Request
+samr.CloseHandle: Request
   SamHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-4@

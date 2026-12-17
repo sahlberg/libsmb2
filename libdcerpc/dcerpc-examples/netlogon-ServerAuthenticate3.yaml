@@ -2,13 +2,13 @@
 # ClientCredential is computed from both challenges and the account
 # password ([MS-NRPC] 3.1.4.4), so this fixed one is refused with
 # STATUS_ACCESS_DENIED (3221225506).
-ServerReqChallenge: Request
+netlogon.ServerReqChallenge: Request
   PrimaryName: \\ad-adc
   ComputerName: NLTEST1
   ClientChallenge:
     Data: 0102030405060708
 ---
-ServerAuthenticate3: Request
+netlogon.ServerAuthenticate3: Request
   PrimaryName: \\ad-adc
   AccountName: NLTEST1$
   SecureChannelType: WorkstationSecureChannel

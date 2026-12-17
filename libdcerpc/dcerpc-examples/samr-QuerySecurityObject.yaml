@@ -1,4 +1,4 @@
-Connect5: Request
+samr.Connect5: Request
   ServerName: \\10.10.10.11
   DesiredAccess: SAM_SERVER_CONNECT | SAM_SERVER_ENUMERATE_DOMAINS | SAM_SERVER_LOOKUP_DOMAIN
   InVersion: 1
@@ -7,25 +7,25 @@ Connect5: Request
       Revision: 3
       SupportedFeatures: 0
 ---
-OpenDomain: Request
+samr.OpenDomain: Request
   ServerHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-1@
   DesiredAccess: READ_CONTROL
   DomainId: S-1-5-32
 ---
-QuerySecurityObject: Request
+samr.QuerySecurityObject: Request
   ObjectHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-1@
   SecurityInformation: OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
 ---
-CloseHandle: Request
+samr.CloseHandle: Request
   SamHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-2@
 ---
-CloseHandle: Request
+samr.CloseHandle: Request
   SamHandle:
     ContextHandleAttributes: 0
     UUID: @UUID:-4@

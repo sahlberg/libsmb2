@@ -1,4 +1,4 @@
-NetrConnectionEnum: Request
+srvsvc.NetrConnectionEnum: Request
   ServerName: \\WIN16-1
   Qualifier: IPC$
   InfoStruct:

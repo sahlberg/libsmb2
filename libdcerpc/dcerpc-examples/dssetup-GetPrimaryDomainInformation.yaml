@@ -1,8 +1,8 @@
-GetPrimaryDomainInformation: Request
+dssetup.GetPrimaryDomainInformation: Request
   InfoLevel: DsRolePrimaryDomainInfoBasic
 ---
-GetPrimaryDomainInformation: Request
+dssetup.GetPrimaryDomainInformation: Request
   InfoLevel: DsRoleUpgradeStatus
 ---
-GetPrimaryDomainInformation: Request
+dssetup.GetPrimaryDomainInformation: Request
   InfoLevel: DsRoleOperationState

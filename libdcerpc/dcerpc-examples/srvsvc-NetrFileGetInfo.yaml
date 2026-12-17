@@ -1,4 +1,4 @@
-NetrFileEnum: Request
+srvsvc.NetrFileEnum: Request
   ServerName: \\WIN16-1
   InfoStruct:
     Level: FILE_INFO_3
@@ -6,7 +6,7 @@ NetrFileEnum: Request
   PreferedMaximumLength: 0xffffffff
   ResumeHandle: 0
 ---
-NetrFileGetInfo: Request
+srvsvc.NetrFileGetInfo: Request
   ServerName: \\WIN16-1
   FileId: @Id@
   Level: FILE_INFO_3

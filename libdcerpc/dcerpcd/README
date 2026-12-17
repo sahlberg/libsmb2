@@ -31,14 +31,14 @@ YAML descriptions of requests for that protocol and send to the service.
 Example:
 ./utils/dcerpc -c dcerpcd/axpy/axpy_coder.so \
     'smb://127.0.0.1:4455/IPC$/axpy?sec=ntlmssp' <<EOF
-compute: Request
+axpy.compute: Request
   x: 5
   y: 7
 EOF
 
 YAML:
 ---
-compute: Response
+axpy.compute: Response
   y: 17
   result: The result is: 17
   Status: 0   

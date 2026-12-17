@@ -1,4 +1,4 @@
-NetrServerStatisticsGet: Request
+srvsvc.NetrServerStatisticsGet: Request
   ServerName: \\WIN16-1
   Service: LanmanServer
   Level: STAT_SERVER_0

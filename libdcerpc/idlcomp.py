@@ -97,7 +97,8 @@ Emits:
     #defines (e.g. SRVSVC_NETRSHAREENUM 0x0f), coder prototypes,
     extern <iface>_interface and <iface>_procs[]
   - coder .c: p_syntax_id_t <iface>_interface, the coders and
-    struct dcerpc_procedure <iface>_procs[] (opnum → req/rep coders + sizes)
+    struct dcerpc_procedure <iface>_procs[] (opnum → req/rep coders + sizes;
+    each named "<iface>.<procedure>", the root key in YAML and JSON)
   - server .h (<name>_server.h; full interfaces only): <iface>_UUID_STR /
     _VERSION_STR / _ANNOTATION / _PIPE_NAME registration strings, an inline
     <iface>_find_proc(opnum), extern <iface>_stubs[] and the stub
@@ -3320,7 +3321,7 @@ def gen_procs_table(env: TypeEnv) -> str:
     lines.append(f"struct dcerpc_procedure {env.prefix}_procs[] = {{")
     for i, fn in enumerate(env.iface.functions):
         op_macro = fn_opnum_macro(env, fn)
-        lines.append(f"        {{{op_macro}, \"{fn.name}\",")
+        lines.append(f"        {{{op_macro}, \"{env.iface.name}.{fn.name}\",")
         lines.append(
             f"         {env.prefix}_{fn.name}_req_coder, "
             f"sizeof(struct {env.prefix}_{fn.name}_req),"

@@ -1,4 +1,4 @@
-NetrWkstaUserEnum: Request
+wkssvc.NetrWkstaUserEnum: Request
   ServerName: \\WIN16-1
   UserInfo:
     Level: 1

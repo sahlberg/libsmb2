@@ -593,8 +593,12 @@ void do_request(struct dcerpc_context *dce)
                 len++;
         }
         for (i = 0; service->procs[i].name; i++) {
-                if (strlen(service->procs[i].name) == len &&
-                    !strncmp(name, service->procs[i].name, len)) {
+                const char *pname = service->procs[i].name;
+                const char *dot = strchr(pname, '.');
+
+                if ((strlen(pname) == len && !strncmp(name, pname, len)) ||
+                    (dot && strlen(dot + 1) == len &&
+                     !strncmp(name, dot + 1, len))) {
                         rpc_cb_data->proc = &service->procs[i];
                         break;
                 }

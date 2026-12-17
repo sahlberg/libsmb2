@@ -1,4 +1,4 @@
-NetrShareSetInfo: Request
+srvsvc.NetrShareSetInfo: Request
   ServerName: \\10.10.10.11
   NetName: SNAP-1
   Level: SHARE_INFO_1

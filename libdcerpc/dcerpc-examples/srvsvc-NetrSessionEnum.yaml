@@ -1,4 +1,4 @@
-NetrSessionEnum: Request
+srvsvc.NetrSessionEnum: Request
   ServerName: \\WIN16-1
   InfoStruct:
     Level: SESSION_INFO_1

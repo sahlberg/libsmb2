@@ -1,4 +1,4 @@
-NetrShareDel: Request
+srvsvc.NetrShareDel: Request
   ServerName: \\10.10.10.11
   NetName: SNAP-OLD
   Reserved: 0

@@ -27,19 +27,23 @@ The requests are read from
 or from standard input when no file is given, which makes a shell
 here-document a convenient way to write them.
 .PP
-Each request starts with a line naming the procedure, followed by its
-indented
+Each request starts with a line naming the interface and the procedure,
+followed by its indented
 .B [in]
 parameters:
 .PP
 .RS
 .nf
-NetrShareEnum: Request
+srvsvc.NetrShareEnum: Request
   ServerName: \e\efs1
   ...
 .fi
 .RE
 .PP
+The interface may be left out, as in
+.BR "NetrShareEnum: Request" ,
+since the URL already names it.
+Replies always name it.
 Blank lines and lines starting with
 .B #
 are ignored.
@@ -187,14 +191,14 @@ used.
 .PP
 .RS
 .nf
-OpenPolicy2: Request
+lsa.OpenPolicy2: Request
   SystemName: \e\efs1
   ObjectAttributes:
     Length: 24
     Attributes: 0
   DesiredAccess: POLICY_VIEW_LOCAL_INFORMATION
 \-\-\-
-Close: Request
+lsa.Close: Request
   PolicyHandle:
     ContextHandleAttributes: 0
     UUID: @UUID@
@@ -257,7 +261,7 @@ Then send the request as a here-document:
 .RS
 .nf
 $ dcerpc 'smb://EXAMPLE;alice@fs1/IPC$/srvsvc?sec=ntlmssp' <<EOF
-NetrShareEnum: Request
+srvsvc.NetrShareEnum: Request
   ServerName: \e\efs1
   InfoStruct:
     Level: SHARE_INFO_1
@@ -267,7 +271,7 @@ NetrShareEnum: Request
 EOF
 YAML:
 \-\-\-
-NetrShareEnum: Response
+srvsvc.NetrShareEnum: Response
   InfoStruct:
     Level: SHARE_INFO_1
     ShareInfo:

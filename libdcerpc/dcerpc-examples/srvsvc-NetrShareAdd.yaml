@@ -1,4 +1,4 @@
-NetrShareAdd: Request
+srvsvc.NetrShareAdd: Request
   ServerName: \\10.10.10.11
   Level: SHARE_INFO_1
   InfoStruct:

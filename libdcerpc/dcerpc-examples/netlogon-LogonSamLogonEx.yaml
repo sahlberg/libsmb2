@@ -1,7 +1,7 @@
 # Passes an NTLM network logon to the DC. The secure channel has to
 # sign the PDU, so this fixed request is refused with
 # STATUS_ACCESS_DENIED (3221225506).
-LogonSamLogonEx: Request
+netlogon.LogonSamLogonEx: Request
   LogonServer: \\ad-adc
   ComputerName: NLTEST1
   LogonLevel: NetlogonNetworkInformation

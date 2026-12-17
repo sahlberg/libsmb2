@@ -888,19 +888,21 @@ test_log(void)
         CHECK(dcerpc_server_pipe_write(pipe, b.data, b.len) == 0);
         read_response(pipe, out, &fault, &nfrags);
         CHECK(logged(DCERPC_SERVER_LOG_DEBUG,
-                     "lsarpc: GetPrimaryDomainInformation (opnum 0)"));
+                     "lsarpc: dssetup.GetPrimaryDomainInformation (opnum 0)"));
         CHECK(logged(DCERPC_SERVER_LOG_DEBUG,
-                     "GetPrimaryDomainInformation request, 2 bytes of "
-                     "NDR32:"));
+                     "dssetup.GetPrimaryDomainInformation request, 2 "
+                     "bytes of NDR32:"));
         CHECK(logged(DCERPC_SERVER_LOG_DEBUG, "lsarpc:   0000  01 00"));
         CHECK(logged(DCERPC_SERVER_LOG_DEBUG,
-                     "lsarpc:   GetPrimaryDomainInformation: Request"));
+                     "lsarpc:   dssetup.GetPrimaryDomainInformation: "
+                     "Request"));
         CHECK(logged(DCERPC_SERVER_LOG_DEBUG,
                      "    InfoLevel: DsRolePrimaryDomainInfoBasic"));
         CHECK(logged(DCERPC_SERVER_LOG_DEBUG,
-                     "GetPrimaryDomainInformation reply,"));
+                     "dssetup.GetPrimaryDomainInformation reply,"));
         CHECK(logged(DCERPC_SERVER_LOG_DEBUG,
-                     "lsarpc:   GetPrimaryDomainInformation: Response"));
+                     "lsarpc:   dssetup.GetPrimaryDomainInformation: "
+                     "Response"));
         CHECK(nlogged(DCERPC_SERVER_LOG_INFO) == 0);
         CHECK(nlogged(DCERPC_SERVER_LOG_ERROR) == 0);
         print_log();

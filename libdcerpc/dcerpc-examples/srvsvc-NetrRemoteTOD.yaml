@@ -1,2 +1,2 @@
-NetrRemoteTOD: Request
+srvsvc.NetrRemoteTOD: Request
   ServerName: \\WIN16-1

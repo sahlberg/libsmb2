@@ -1,4 +1,4 @@
-OpenPolicy2: Request
+lsa.OpenPolicy2: Request
   SystemName: \\10.10.10.11
   ObjectAttributes:
     Length: 24

@@ -1,4 +1,4 @@
-NetrWkstaSetInfo: Request
+wkssvc.NetrWkstaSetInfo: Request
   ServerName: \\WIN16-1
   Level: 502
   WkstaInfo:

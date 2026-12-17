@@ -1,4 +1,4 @@
-Lookup: Request
+epm.Lookup: Request
   InquiryType: RPC_C_EP_ALL_ELTS
   VersOption: RPC_C_VERS_ALL
   EntryHandle:

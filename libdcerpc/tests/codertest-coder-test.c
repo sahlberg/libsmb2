@@ -1248,6 +1248,120 @@ static int test_deep_list(void)
         return failed;
 }
 
+/*
+ * Decode text whose root key is key with the procedure's (qualified) name.
+ * Returns 0 if it decodes.
+ */
+static int root_key_decode(struct dcerpc_context *dce,
+                           const struct dcerpc_procedure *proc,
+                           uint32_t encoding, const char *text)
+{
+        struct dcerpc_pdu *pdu;
+        struct dcerpc_iovec iov = {
+                .buf = discard_const(text),
+                .max_offset = strlen(text) + 1,
+        };
+        int ret;
+
+        pdu = dcerpc_allocate_pdu(dce, DCERPC_DECODE | encoding,
+                                  proc->req_size);
+        if (pdu == NULL) {
+                return -1;
+        }
+        ret = dcerpc_do_coder(proc->name, dce, pdu, &iov,
+                              dcerpc_get_pdu_payload(pdu), proc->req_coder);
+        dcerpc_free_pdu(dce, pdu);
+        return ret;
+}
+
+/*
+ * The procedure is named codertest.UnnamedArm. It encodes under that name,
+ * and decodes with or without the interface, but not under another name.
+ */
+static int test_root_key(void)
+{
+        static const uint32_t encodings[] = { ENCODING_YAML, ENCODING_JSON };
+        static const char *const keys[] = {
+                "codertest.UnnamedArm", "UnnamedArm", "NamedArm",
+                "lsa.UnnamedArm",
+        };
+        const struct dcerpc_procedure *proc;
+        struct codertest_UnnamedArm_req req = {
+                .Arm = { .Level = CODERTEST_ArmWide, .Wide = { .Big = 1 },
+                         .After = 2 },
+        };
+        struct dcerpc_context *dce;
+        int failed = 0;
+        size_t e, k;
+
+        printf("A procedure is named <interface>.<procedure>\n");
+        for (proc = codertest_procs; proc->name; proc++) {
+                if (proc->opnum == CODERTEST_UNNAMEDARM) {
+                        break;
+                }
+        }
+        if (proc->name == NULL || strcmp(proc->name, "codertest.UnnamedArm")) {
+                printf("  the procedure is named %s\n",
+                       proc->name ? proc->name : "(none)");
+                printf("  FAIL\n");
+                return 1;
+        }
+        dce = dcerpc_create_context(NULL);
+        if (dce == NULL) {
+                return 1;
+        }
+        for (e = 0; e < sizeof(encodings) / sizeof(encodings[0]); e++) {
+                struct dcerpc_iovec iov = {0};
+                struct dcerpc_pdu *pdu;
+                char *text, *rest, *p;
+
+                pdu = dcerpc_allocate_pdu(dce, DCERPC_ENCODE | encodings[e],
+                                          proc->req_size);
+                if (pdu == NULL ||
+                    dcerpc_do_coder(proc->name, dce, pdu, &iov, &req,
+                                    proc->req_coder)) {
+                        printf("  0x%08x: encode failed\n", encodings[e]);
+                        failed = 1;
+                        dcerpc_free_pdu(dce, pdu);
+                        dcerpc_free_iovec(&iov);
+                        continue;
+                }
+                dcerpc_free_pdu(dce, pdu);
+                p = strstr((char *)iov.buf, proc->name);
+                if (p == NULL || strspn((char *)iov.buf, "{ \n\"") !=
+                    (size_t)(p - (char *)iov.buf)) {
+                        printf("  0x%08x: root key is not %s:\n%s\n",
+                               encodings[e], proc->name, (char *)iov.buf);
+                        failed = 1;
+                }
+                rest = p ? p + strlen(proc->name) : "";
+                for (k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
+                        int want = k < 2;
+
+                        text = malloc(iov.offset + strlen(keys[k]) + 1);
+                        if (text == NULL) {
+                                failed = 1;
+                                continue;
+                        }
+                        sprintf(text, "%.*s%s%s",
+                                p ? (int)(p - (char *)iov.buf) : 0,
+                                (char *)iov.buf, keys[k], rest);
+                        if ((root_key_decode(dce, proc, encodings[e],
+                                             text) == 0) != want) {
+                                printf("  0x%08x: %s %s\n", encodings[e],
+                                       keys[k], want ? "does not decode" :
+                                       "decodes");
+                                failed = 1;
+                        }
+                        free(text);
+                }
+                dcerpc_free_iovec(&iov);
+        }
+        printf("  %s\n", failed ? "FAIL" : "PASS");
+        dcerpc_destroy_context(dce);
+        return failed;
+}
+
 int main(void)
 {
         int ret = test_pdu_flags();
@@ -1258,6 +1372,7 @@ int main(void)
         ret |= test_no_smb2();
         ret |= test_xdr_refuses_sid();
         ret |= test_deep_list();
+        ret |= test_root_key();
         return run_coder_tests(test_cases,
                                sizeof(test_cases) / sizeof(test_cases[0])) |
                 ret;

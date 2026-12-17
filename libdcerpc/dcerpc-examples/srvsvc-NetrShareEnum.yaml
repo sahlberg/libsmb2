@@ -1,4 +1,4 @@
-NetrShareEnum: Request
+srvsvc.NetrShareEnum: Request
   ServerName: \\10.10.10.11
   InfoStruct:
     Level: SHARE_INFO_0

@@ -7260,6 +7260,18 @@ json_struct_coder(char *name, struct dcerpc_context *ctx,
         }
 }
 
+/*
+ * A procedure is named "<interface>.<procedure>", and its root key may leave
+ * out the interface.
+ */
+static int
+root_key_matches(const char *key, const char *name)
+{
+        const char *dot = strchr(name, '.');
+
+        return !strcmp(key, name) || (dot && !strcmp(key, dot + 1));
+}
+
 static int
 json_do_coder(char *name, struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
               struct dcerpc_iovec *iov, void *ptr,
@@ -7272,7 +7284,16 @@ json_do_coder(char *name, struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
                         return -1;
                 }
                 pdu->json_key = NULL;
-                ret = json_struct_coder(name, ctx, pdu, iov, ptr, coder);
+                if (json_next_key(pdu, iov) != 0) {
+                        return -1;
+                }
+                if (!root_key_matches(pdu->json_key, name)) {
+                        printf("Wrong JSON key: expected %s but got %s\n",
+                               name, pdu->json_key);
+                        return -1;
+                }
+                ret = json_struct_coder(pdu->json_key, ctx, pdu, iov, ptr,
+                                        coder);
                 if (ret) {
                         return ret;
                 }
@@ -8023,12 +8044,13 @@ yaml_do_coder(char *name, struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
 {
         if (pdu->direction == DCERPC_DECODE) {
                 yaml_next_kv(pdu, iov);
-                if (strcmp(pdu->yaml_key,  name)) {
+                if (!root_key_matches(pdu->yaml_key, name)) {
                         printf("Wrong YAML key encountered for do. Expected %s but got %s\n",
                                name, pdu->yaml_key);
                         return -1;
                 }
-                return yaml_struct_coder(name,ctx, pdu, iov, ptr, coder);
+                return yaml_struct_coder(pdu->yaml_key, ctx, pdu, iov, ptr,
+                                         coder);
         } else {
                 pdu->yaml_val = dcerpc_get_request(pdu) ? "Response" : "Request";
                 return yaml_struct_coder(name,ctx, pdu, iov, ptr, coder);
