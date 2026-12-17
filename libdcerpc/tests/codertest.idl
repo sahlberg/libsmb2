@@ -212,3 +212,28 @@ typedef struct {
 		[in,ref] NAMED_ARM *Arm
 	);
 }
+
+/*
+ * A second version in the same file, like the versions of an ONC RPC
+ * program. Its type and procedure have the same names as in codertest
+ * but are its own: codertest2_FIXED_BYTES and codertest2.FixedBytes.
+ */
+[
+  uuid(6c6e8b0e-5d1f-4c1b-9e2a-0d6b6c4f7a10),
+  version(2.0),
+  helpstring("libdcerpc coder tests, version 2"),
+  pointer_default(unique)
+]
+interface codertest2
+{
+
+typedef struct {
+	uint32_t Value;
+	uint16_t After;
+} FIXED_BYTES;
+
+	[opnum(0x03)]
+	WERROR FixedBytes(
+		[in,ref] FIXED_BYTES *Fixed
+	);
+}

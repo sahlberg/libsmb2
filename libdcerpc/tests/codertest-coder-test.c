@@ -226,6 +226,33 @@ static const char fixed_bytes_yaml[] =
         "    After: 573785173\n";
 
 /*
+ * codertest2.FixedBytes: FIXED_BYTES { uint32 Value; uint16 After; },
+ * Value = 0x11223344, After = 0x5566. NDR64 pads the structure to its
+ * alignment, 4. XDR: After is a 4-byte unsigned int.
+ */
+static const uint8_t fixed2_ndr32_le[] = {
+        0x44, 0x33, 0x22, 0x11, 0x66, 0x55,
+};
+static const uint8_t fixed2_ndr32_be[] = {
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66,
+};
+static const uint8_t fixed2_ndr64_le[] = {
+        0x44, 0x33, 0x22, 0x11, 0x66, 0x55, 0x00, 0x00,
+};
+static const uint8_t fixed2_ndr64_be[] = {
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x00, 0x00,
+};
+static const uint8_t fixed2_xdr[] = {
+        0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x55, 0x66,
+};
+
+static const char fixed2_yaml[] =
+        "codertest2.FixedBytes: Request\n"
+        "  Fixed: \n"
+        "    Value: 287454020\n"
+        "    After: 21862\n";
+
+/*
  * RefBytes: REF_BYTES { uint32 Length; [ref,size_is(Length)] uint8 *Body;
  *                       uint32 After; }
  * Length = 3, Body = 11 22 33, After = 0x44556677; and Length = 0 with
@@ -690,6 +717,15 @@ static const struct test_case test_cases[] = {
           { BLOB(fixed_bytes_le), BLOB(fixed_bytes_be),
             BLOB(fixed_bytes_le), BLOB(fixed_bytes_be),
             BLOB(fixed_bytes_xdr) },
+          0, NULL },
+        { "codertest2.FixedBytes request: a second interface in the IDL",
+          "codertest2.FixedBytes",
+          codertest2_FixedBytes_req_coder,
+          sizeof(struct codertest2_FixedBytes_req),
+          NULL, fixed2_yaml,
+          { BLOB(fixed2_ndr32_le), BLOB(fixed2_ndr32_be),
+            BLOB(fixed2_ndr64_le), BLOB(fixed2_ndr64_be),
+            BLOB(fixed2_xdr) },
           0, NULL },
         { "RefBytes request: an embedded [ref] pointer to a byte array",
           "RefBytes",
@@ -1303,6 +1339,12 @@ static int test_root_key(void)
         if (proc->name == NULL || strcmp(proc->name, "codertest.UnnamedArm")) {
                 printf("  the procedure is named %s\n",
                        proc->name ? proc->name : "(none)");
+                printf("  FAIL\n");
+                return 1;
+        }
+        if (strcmp(codertest2_procs[0].name, "codertest2.FixedBytes")) {
+                printf("  the procedure is named %s\n",
+                       codertest2_procs[0].name);
                 printf("  FAIL\n");
                 return 1;
         }

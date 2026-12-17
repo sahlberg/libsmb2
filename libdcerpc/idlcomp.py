@@ -21,6 +21,9 @@ Supported:
   - interface attributes: uuid, version, endpoint, pointer_default,
     helpstring / annotation (registration text for dcerpcd serviced),
     program(n) (the ONC RPC program number, <iface>_PROGRAM)
+  - several interface blocks in one file, e.g. the versions of a program;
+    each has its own typedefs and C prefix (its name), and they all go
+    into the one coder .c / .h / server .h
   - data-only IDL: top-level typedefs with no interface block (coder only)
   - typedef of UTF-16 string handles
   - typedef enum { NAME [= n], ... } Name;  (NDR as uint16 by default; YAML names)
@@ -306,11 +309,11 @@ class Parser:
         self.i += 1
         return t
 
-    def parse(self) -> Interface:
+    def parse(self) -> List[Interface]:
         """
-        Parse either a full interface IDL or a data-only typedef file.
+        Parse either one or more full interfaces or a data-only typedef file.
 
-        Full interface:
+        Full interface, one or more of:
           [ uuid(...), version(...), ... ]
           interface Name { typedef ...; [opnum(N)] ret fn(...); }
 
@@ -321,9 +324,21 @@ class Parser:
         # Leading [attrs] or the interface keyword → full interface form.
         # Top-level [ is only used for interface attributes (typedef attrs
         # come after the typedef keyword).
-        if self.peek("LBRACK") or self.peek("IDENT", "interface"):
-            return self.parse_interface()
-        return self.parse_data_only()
+        if not (self.peek("LBRACK") or self.peek("IDENT", "interface")):
+            return [self.parse_data_only()]
+        ifaces: List[Interface] = []
+        while not self.peek("EOF"):
+            if not (self.peek("LBRACK") or self.peek("IDENT", "interface")):
+                t = self.cur()
+                raise SyntaxError(
+                    f"unexpected {t.kind} ({t.value!r}) after interface "
+                    f"at {t.pos}"
+                )
+            iface = self.parse_interface()
+            if any(i.name == iface.name for i in ifaces):
+                raise SyntaxError(f"interface {iface.name} is defined twice")
+            ifaces.append(iface)
+        return ifaces
 
     def parse_interface(self) -> Interface:
         attrs: List[Attr] = []
@@ -342,12 +357,6 @@ class Parser:
             else:
                 functions.append(self.parse_function())
         self.eat("RBRACE")
-        # Trailing junk after the interface block is an error.
-        if not self.peek("EOF"):
-            t = self.cur()
-            raise SyntaxError(
-                f"unexpected {t.kind} ({t.value!r}) after interface at {t.pos}"
-            )
         return Interface(
             name=name,
             attrs=attrs,
@@ -3396,76 +3405,82 @@ def update_syms(path: Path, prefix: str, syms: List[str]) -> None:
     path.write_text("\n".join(rest[:at] + syms + rest[at:]), encoding="utf-8")
 
 
-def generate(iface: Interface, idl_name: str, header_name: str,
+def generate(ifaces: List[Interface], idl_name: str, header_name: str,
              license: str = "", libdcerpc: bool = False,
              server_header_name: Optional[str] = None) -> Tuple[str, str, Optional[str]]:
     """
-    Returns (header, coder .c, server header or None).
+    Returns (header, coder .c, server header or None), with the interfaces
+    one after the other in each.
     libdcerpc: the coder is a libdcerpc source file (libdcerpc include set,
     public header included as <dcerpc/header_name>).
     """
-    env = TypeEnv(iface)
     # A libdcerpc header is installed as <dcerpc/header_name>; include the
     # directory so the guard stays distinct (_DCERPC_SRVSVC_H_).
     guard_name = f"dcerpc/{header_name}" if libdcerpc else header_name
     guard = re.sub(r"[^A-Z0-9]", "_", guard_name.upper())
 
     h_body = []
-    h_body.append(gen_struct_defs(env))
-    if iface.has_interface:
-        h_body.append(gen_req_rep_structs(env))
-    h_body.append(gen_prototypes(env))
     includes = []
-    for t in iface.types:
-        for f in t.fields if t.kind == "struct" else []:
-            bt = blob_type(f)
-            if bt is not None and f"#include <{bt[2]}>" not in includes:
-                includes.append(f"#include <{bt[2]}>")
-            et, _ = env.resolve_pointee(f.type_name, f.stars)
-            ext = env.extern(et)
-            if ext is not None and ext[2] and f"#include <{ext[2]}>" not in includes:
-                includes.append(f"#include <{ext[2]}>")
-    # and the types of function parameters, e.g. [out] RPC_SID **
-    for fn in iface.functions if iface.has_interface else []:
-        for p in fn.params:
-            et, _ = env.resolve_pointee(p.type_name, p.stars)
-            ext = env.extern(et)
-            if ext is not None and ext[2] and f"#include <{ext[2]}>" not in includes:
-                includes.append(f"#include <{ext[2]}>")
-    header = HEADER_TEMPLATE.format(
-        idl_name=idl_name, guard=guard, body="\n".join(h_body),
-        includes="\n".join(includes) + ("\n" if includes else ""),
-        license=license,
-    )
-
     # Order matches hand-written libdcerpc sources: interface UUID, type
     # coders, function coders, then the procedure table at the end.
     # Data-only IDL (no interface): type coders only.
     tmpl = C_HEADER_LIBDCERPC if libdcerpc else C_HEADER
     c_parts = [tmpl.format(idl_name=idl_name, header_name=header_name,
                            license=license)]
-    if iface.has_interface:
-        c_parts.append(gen_interface_uuid(env))
-    c_parts.append(gen_type_coders(env))
-    if iface.has_interface:
-        c_parts.append(gen_function_coders(env))
-        c_parts.append(gen_procs_table(env))
+    s_body = []
+    for iface in ifaces:
+        env = TypeEnv(iface)
+        h_body.append(gen_struct_defs(env))
+        if iface.has_interface:
+            h_body.append(gen_req_rep_structs(env))
+        h_body.append(gen_prototypes(env))
+        for t in iface.types:
+            for f in t.fields if t.kind == "struct" else []:
+                bt = blob_type(f)
+                if bt is not None and f"#include <{bt[2]}>" not in includes:
+                    includes.append(f"#include <{bt[2]}>")
+                et, _ = env.resolve_pointee(f.type_name, f.stars)
+                ext = env.extern(et)
+                if ext is not None and ext[2] and f"#include <{ext[2]}>" not in includes:
+                    includes.append(f"#include <{ext[2]}>")
+        # and the types of function parameters, e.g. [out] RPC_SID **
+        for fn in iface.functions if iface.has_interface else []:
+            for p in fn.params:
+                et, _ = env.resolve_pointee(p.type_name, p.stars)
+                ext = env.extern(et)
+                if ext is not None and ext[2] and f"#include <{ext[2]}>" not in includes:
+                    includes.append(f"#include <{ext[2]}>")
+
+        if iface.has_interface:
+            c_parts.append(gen_interface_uuid(env))
+        c_parts.append(gen_type_coders(env))
+        if iface.has_interface:
+            c_parts.append(gen_function_coders(env))
+            c_parts.append(gen_procs_table(env))
+            s_body.append(gen_server_decls(env).rstrip("\n"))
+
+    header = HEADER_TEMPLATE.format(
+        idl_name=idl_name, guard=guard, body="\n".join(h_body),
+        includes="\n".join(includes) + ("\n" if includes else ""),
+        license=license,
+    )
     c_src = "\n".join(c_parts)
 
     server = None
-    if server_header_name and iface.has_interface:
+    if server_header_name and s_body:
         sguard = re.sub(r"[^A-Z0-9]", "_", server_header_name.upper())
         server = SERVER_HEADER_TEMPLATE.format(
             license=license, idl_name=idl_name, guard=sguard,
             coder_header=header_name,
             coder_include=(f"<dcerpc/{header_name}>" if libdcerpc
                            else f'"{header_name}"'),
-            body=gen_server_decls(env).rstrip("\n"),
+            body="\n\n".join(s_body),
         )
     return header, c_src, server
 
 
-def gen_stubs_skeleton(env: TypeEnv, idl_name: str, header_name: str) -> str:
+def gen_stubs_skeleton(envs: List[TypeEnv], idl_name: str,
+                       header_name: str) -> str:
     """
     Skeleton server stubs for each IDL operation.
     Bodies return -1 until filled in; safe starting point for a new interface.
@@ -3479,7 +3494,11 @@ def gen_stubs_skeleton(env: TypeEnv, idl_name: str, header_name: str) -> str:
     lines.append(" * --stubs will refuse to overwrite this file unless --force-stubs")
     lines.append(" * is also given (so hand-filled logic is not lost on IDL recompile).")
     lines.append(" *")
-    lines.append(f" * Also defines {env.prefix}_stubs[] (dispatch table). Keep the table")
+    tables = ", ".join(f"{env.prefix}_stubs[]" for env in envs)
+    if len(envs) == 1:
+        lines.append(f" * Also defines {tables} (dispatch table). Keep the table")
+    else:
+        lines.append(f" * Also defines {tables} (dispatch tables). Keep the tables")
     lines.append(" * in this file when editing by hand — not in the generated coder.")
     lines.append(" * req/rep are the decoded request and the response buffer to fill.")
     lines.append(" * Use dcerpc_alloc_data(pdu, …) for nested allocations on the response.")
@@ -3525,6 +3544,14 @@ def gen_stubs_skeleton(env: TypeEnv, idl_name: str, header_name: str) -> str:
     lines.append(f'#include "{header_name}"')
     lines.append("")
 
+    for env in envs:
+        lines.extend(gen_stubs_bodies(env))
+    return "\n".join(lines)
+
+
+def gen_stubs_bodies(env: TypeEnv) -> List[str]:
+    """The stubs of one interface, and its table."""
+    lines: List[str] = []
     for fn in env.iface.functions:
         req_type = f"struct {env.prefix}_{fn.name}_req"
         rep_type = f"struct {env.prefix}_{fn.name}_rep"
@@ -3553,7 +3580,7 @@ def gen_stubs_skeleton(env: TypeEnv, idl_name: str, header_name: str) -> str:
         lines.append("")
 
     lines.append(gen_stubs_table(env))
-    return "\n".join(lines)
+    return lines
 
 
 # ---------------------------------------------------------------------------
@@ -3620,13 +3647,14 @@ def main(argv: List[str] = None) -> int:
     src = idl_path.read_text(encoding="utf-8")
     try:
         toks = tokenize(src)
-        iface = Parser(toks).parse()
+        ifaces = Parser(toks).parse()
     except SyntaxError as e:
         print(f"{idl_path}: {e}", file=sys.stderr)
         return 1
 
     # Data-only IDL has no interface name; use the file stem as C symbol prefix
     # (e.g. config.idl → config_CONFIG_coder, struct config_CONFIG).
+    iface = ifaces[0]
     if not iface.has_interface:
         stem = idl_path.stem
         # Normalize to a C identifier (same characters TypeEnv uses as prefix).
@@ -3655,7 +3683,7 @@ def main(argv: List[str] = None) -> int:
         out_sh = out_h.with_name(stem + "_server.h")
 
     header, c_src, server = generate(
-        iface, idl_path.name, out_h.name, license=idl_license(src),
+        ifaces, idl_path.name, out_h.name, license=idl_license(src),
         libdcerpc=args.libdcerpc,
         server_header_name=out_sh.name if out_sh else None)
     out_h.write_text(header, encoding="utf-8")
@@ -3666,13 +3694,16 @@ def main(argv: List[str] = None) -> int:
         out_sh.write_text(server, encoding="utf-8")
         print(f"wrote {out_sh}")
     if args.update_syms:
-        update_syms(args.update_syms, iface.name,
-                    exported_symbols(TypeEnv(iface), c_src))
+        for i in ifaces:
+            update_syms(args.update_syms, i.name,
+                        [x for x in exported_symbols(TypeEnv(i), c_src)
+                         if x.startswith(i.name + "_")])
         print(f"updated {args.update_syms}")
 
     if args.stubs is not None:
         if args.stubs == Path(""):
-            out_stubs = out_c.with_name(f"{iface.name}_stubs.c")
+            stem = iface.name if len(ifaces) == 1 else idl_path.stem
+            out_stubs = out_c.with_name(f"{stem}_stubs.c")
         else:
             out_stubs = args.stubs
         if out_stubs.exists() and not args.force_stubs:
@@ -3684,8 +3715,8 @@ def main(argv: List[str] = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        env = TypeEnv(iface)
-        stubs_src = gen_stubs_skeleton(env, idl_path.name,
+        stubs_src = gen_stubs_skeleton([TypeEnv(i) for i in ifaces],
+                                       idl_path.name,
                                        out_sh.name if out_sh else out_h.name)
         out_stubs.write_text(stubs_src, encoding="utf-8")
         print(f"wrote {out_stubs}" + (" (overwrote)" if args.force_stubs else ""))
