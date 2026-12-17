@@ -19,7 +19,8 @@ dcerpc_union_coder, dcerpc_carray_coder, dcerpc_utf16z_coder, …).
 
 Supported:
   - interface attributes: uuid, version, endpoint, pointer_default,
-    helpstring / annotation (registration text for dcerpcd serviced)
+    helpstring / annotation (registration text for dcerpcd serviced),
+    program(n) (the ONC RPC program number, <iface>_PROGRAM)
   - data-only IDL: top-level typedefs with no interface block (coder only)
   - typedef of UTF-16 string handles
   - typedef enum { NAME [= n], ... } Name;  (NDR as uint16 by default; YAML names)
@@ -1779,6 +1780,13 @@ def gen_prototypes(env: TypeEnv) -> str:
         lines.append("/* Named pipe (from the IDL endpoint) */")
         lines.append(f"#define {env.prefix}_PIPE_NAME {c_string_literal(pipe_name)}")
         lines.append("")
+        program = attr_int(env.iface.attrs, "program")
+        if program is not None:
+            if not 0 <= program <= 0xFFFFFFFF:
+                raise ValueError(f"program({program}) is not a uint32")
+            lines.append("/* ONC RPC program number */")
+            lines.append(f"#define {env.prefix}_PROGRAM {program}")
+            lines.append("")
 
         # Opnum constants (same role as SRVSVC_NETRSHAREENUM in dcerpc/srvsvc.h)
         lines.append("/* Operation numbers (wire opnum) */")
