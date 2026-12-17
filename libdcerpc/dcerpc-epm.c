@@ -105,6 +105,9 @@ dcerpc_epm_twr_coder(char *name, struct dcerpc_context *dce,
         uint32_t i;
         struct dcerpc_bytes bytes;
 
+        if (dcerpc_xdr_refuse(dce, pdu, "twr_t")) {
+                return -1;
+        }
         if (dcerpc_pdu_encoding(pdu) != ENCODING_NDR) {
                 len = twr->TowerLength;
                 if (dcerpc_uint32_coder("TowerLength", dce, pdu, iov,

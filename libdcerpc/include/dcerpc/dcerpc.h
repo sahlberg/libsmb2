@@ -120,7 +120,9 @@ typedef int (*dcerpc_coder_union)(char *name, struct dcerpc_context *dce,
 enum dcerpc_encoding {
         ENCODING_NDR    = 0,
         ENCODING_YAML   = 1,
-        ENCODING_JSON   = 2
+        ENCODING_JSON   = 2,
+        /* [RFC 4506], for ONC RPC: big-endian, no NDR flavors */
+        ENCODING_XDR    = 3
         /* at most 255: the low 8 bits of the dcerpc_allocate_pdu() flags */
 };
 

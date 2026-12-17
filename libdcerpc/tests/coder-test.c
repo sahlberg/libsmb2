@@ -28,7 +28,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 struct flavor {
         const char *name;
-        uint32_t flags; /* DCERPC_NDR64, DCERPC_BIG_ENDIAN */
+        uint32_t flags; /* DCERPC_NDR64, DCERPC_BIG_ENDIAN or ENCODING_XDR */
 };
 
 static const struct flavor flavors[NUM_FLAVORS] = {
@@ -36,10 +36,12 @@ static const struct flavor flavors[NUM_FLAVORS] = {
         [NDR32_BE] = { "NDR32 BE", DCERPC_BIG_ENDIAN },
         [NDR64_LE] = { "NDR64 LE", DCERPC_NDR64 },
         [NDR64_BE] = { "NDR64 BE", DCERPC_NDR64 | DCERPC_BIG_ENDIAN },
+        [XDR]      = { "XDR",      ENCODING_XDR },
 };
 
 #define FLAVOR_NDR64(f) (((f)->flags & DCERPC_NDR64) != 0)
 #define FLAVOR_LITTLE_ENDIAN(f) (((f)->flags & DCERPC_BIG_ENDIAN) == 0)
+#define FLAVOR_XDR(f) (((f)->flags & DCERPC_ENCODING_MASK) == ENCODING_XDR)
 
 static int failures;
 
@@ -248,7 +250,7 @@ static int ndr_compare(const struct flavor *f, const struct blob *good,
         for (i = 0; i < len; i += size) {
                 int n = i + size <= len ? size : len - i;
 
-                if (n == size) {
+                if (n == size && !FLAVOR_XDR(f)) {
                         uint64_t g = get_word(&got[i], size, FLAVOR_LITTLE_ENDIAN(f));
 
                         if ((g == (UPTR & mask) || g == (RPTR & mask)) &&
@@ -401,11 +403,16 @@ int run_coder_tests(const struct test_case *cases, int num_cases)
                                 report_xfail("NDR->YAML->NDR", &flavors[f],
                                              ret, tc->xfail_reason);
                         } else {
-                                report("NDR->YAML->NDR", &flavors[f], ret);
+                                report(f == XDR ? "XDR->YAML->XDR" :
+                                       "NDR->YAML->NDR", &flavors[f], ret);
                         }
                 }
                 for (f = 0; f < NUM_FLAVORS; f++) {
-                        report("YAML->NDR->YAML", &flavors[f],
+                        if (f == XDR && tc->ndr[f].data == NULL) {
+                                continue;
+                        }
+                        report(f == XDR ? "YAML->XDR->YAML" :
+                               "YAML->NDR->YAML", &flavors[f],
                                test_yaml_ndr_yaml(dce, tc, &flavors[f]));
                 }
         }

@@ -469,6 +469,12 @@ struct dcerpc_coders {
 struct dcerpc_coders ndr_coders;
 struct dcerpc_coders yaml_coders;
 struct dcerpc_coders json_coders;
+struct dcerpc_coders xdr_coders;
+
+static int xdr_opaque_coder(struct dcerpc_context *ctx,
+                            struct dcerpc_pdu *pdu,
+                            struct dcerpc_iovec *iov,
+                            uint8_t *data, uint32_t len);
 
 /*
  * Every encoding must implement every slot in struct dcerpc_coders.
@@ -518,6 +524,7 @@ dcerpc_check_coders(struct smb2_context *smb2)
                 { "NDR", &ndr_coders },
                 { "YAML", &yaml_coders },
                 { "JSON", &json_coders },
+                { "XDR", &xdr_coders },
         };
         const char *missing;
         size_t i;
@@ -1365,7 +1372,8 @@ dcerpc_alloc_array(struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov,
                 return NULL;
         }
         if (pdu->direction == DCERPC_DECODE &&
-            pdu->encoding == ENCODING_NDR &&
+            (pdu->encoding == ENCODING_NDR ||
+             pdu->encoding == ENCODING_XDR) &&
             (iov->offset > iov->max_offset ||
              count > iov->max_offset - iov->offset)) {
                 dcerpc_set_error(pdu->dce, "DCERPC array of %llu elements "
@@ -1406,7 +1414,7 @@ dcerpc_allocate_pdu(struct dcerpc_context *dce, uint32_t flags,
                 return NULL;
         }
         if (encoding != ENCODING_NDR && encoding != ENCODING_YAML &&
-            encoding != ENCODING_JSON) {
+            encoding != ENCODING_JSON && encoding != ENCODING_XDR) {
                 dcerpc_set_error(dce, "Unknown DCERPC encoding %d",
                                  (int)encoding);
                 return NULL;
@@ -1436,11 +1444,14 @@ dcerpc_allocate_pdu(struct dcerpc_context *dce, uint32_t flags,
         case ENCODING_JSON:
                 pdu->coders = &json_coders;
                 break;
+        case ENCODING_XDR:
+                pdu->coders = &xdr_coders;
+                break;
         }
         pdu->direction = flags & DCERPC_DIRECTION_MASK;
         pdu->ndr64 = !!(flags & DCERPC_NDR64);
         pdu->hdr.packed_drep[0] = DCERPC_DR_ASCII;
-        if (!(flags & DCERPC_BIG_ENDIAN)) {
+        if (!(flags & DCERPC_BIG_ENDIAN) && encoding != ENCODING_XDR) {
                 pdu->hdr.packed_drep[0] |= DCERPC_DR_LITTLE_ENDIAN;
         }
         pdu->top_level = 1;
@@ -1695,6 +1706,9 @@ dcerpc_fixed_bytes_coder(char *name, struct dcerpc_context *ctx,
                         }
                 }
                 return 0;
+        }
+        if (pdu->encoding == ENCODING_XDR) {
+                return xdr_opaque_coder(ctx, pdu, iov, data, len);
         }
 
         /* Text encodings: a hex string, which must hold exactly len bytes */
@@ -6443,6 +6457,9 @@ dcerpc_blob_len_coder(char *name, struct dcerpc_context *dce,
 {
         uint8_t *bytes;
 
+        if (dcerpc_xdr_refuse(dce, pdu, "blob")) {
+                return -1;
+        }
         if (pdu->encoding != ENCODING_NDR) {
                 if (pdu->direction == DCERPC_DECODE) {
                         *len = 0;
@@ -6474,6 +6491,9 @@ dcerpc_blob_coder(char *name, struct dcerpc_context *dce,
         void **op = objp;
         struct dcerpc_blob *b = NULL;
 
+        if (dcerpc_xdr_refuse(dce, pdu, "blob")) {
+                return -1;
+        }
         if (pdu->encoding == ENCODING_NDR) {
                 if (!pdu->is_conformance_run) {
                         if (pdu->direction == DCERPC_ENCODE && *op) {
@@ -8254,3 +8274,382 @@ struct dcerpc_coders yaml_coders = {
         .varying_bytes_coder = yaml_varying_bytes_coder,
 };
 
+/*
+ * XDR ([RFC 4506]), the encoding of ONC RPC ([RFC 5531]). Every item is
+ * a multiple of 4 bytes, big-endian. The IDL types are coded as:
+ *   8, 16 and 32-bit integers and enums: an XDR unsigned int
+ *   64-bit integers: an unsigned hyper
+ *   a [ref] pointer: nothing, its referent follows in place
+ *   a unique or full pointer: optional-data, a boolean, then the referent
+ *   a conformant array: only its elements, as the count is its [size_is]
+ *     field coded before it; a byte array is opaque, padded to 4
+ *   a [switch_is] union: only its arm, as the discriminant is the field
+ *     coded before it
+ *   a string: an XDR string, the UTF-8 bytes padded to 4
+ * Types only DCE/RPC has (SIDs, security descriptors, towers, blobs) have
+ * no XDR form and fail.
+ */
+int
+dcerpc_xdr_refuse(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
+                  const char *type)
+{
+        if (pdu->encoding != ENCODING_XDR) {
+                return 0;
+        }
+        dcerpc_set_error(dce, "XDR has no encoding for %s", type);
+        return -1;
+}
+
+static int
+xdr_pad(struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
+        struct dcerpc_iovec *iov, uint32_t len)
+{
+        uint8_t pad;
+
+        for (; len % 4; len++) {
+                if (pdu->direction == DCERPC_DECODE) {
+                        if (dcerpc_get_uint8(ctx, iov, &pad)) {
+                                return -1;
+                        }
+                } else if (dcerpc_set_uint8(ctx, iov, 0)) {
+                        return -1;
+                }
+        }
+        return 0;
+}
+
+/* len bytes, padded to 4: fixed-length opaque data */
+static int
+xdr_opaque_coder(struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
+                 struct dcerpc_iovec *iov, uint8_t *data, uint32_t len)
+{
+        uint32_t i;
+
+        for (i = 0; i < len; i++) {
+                if (pdu->direction == DCERPC_DECODE) {
+                        if (dcerpc_get_uint8(ctx, iov, &data[i])) {
+                                return -1;
+                        }
+                } else if (dcerpc_set_uint8(ctx, iov, data[i])) {
+                        return -1;
+                }
+        }
+        return xdr_pad(ctx, pdu, iov, len);
+}
+
+static int
+xdr_uint32_coder(char *name _U_, struct dcerpc_context *ctx,
+                 struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov, void *ptr)
+{
+        if (pdu->direction == DCERPC_DECODE) {
+                return dcerpc_get_uint32(ctx, pdu, iov, ptr);
+        }
+        return dcerpc_set_uint32(ctx, pdu, iov, *(uint32_t *)ptr);
+}
+
+static int
+xdr_uint32_coder_pp(char *name, struct dcerpc_context *ctx,
+                    struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov,
+                    void *ptr, struct dcerpc_uint32_pretty_printer *pp _U_)
+{
+        return xdr_uint32_coder(name, ctx, pdu, iov, ptr);
+}
+
+/* An integer narrower than 32 bits, as an XDR unsigned int */
+static int
+xdr_narrow_coder(char *name, struct dcerpc_context *ctx,
+                 struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov,
+                 uint32_t *v, uint32_t max)
+{
+        if (xdr_uint32_coder(name, ctx, pdu, iov, v)) {
+                return -1;
+        }
+        if (pdu->direction == DCERPC_DECODE && *v > max) {
+                dcerpc_set_error(ctx, "XDR %s is %u, more than %u",
+                                 name ? name : "value", *v, max);
+                return -1;
+        }
+        return 0;
+}
+
+static int
+xdr_uint8_coder(char *name, struct dcerpc_context *ctx,
+                struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov, void *ptr)
+{
+        uint32_t v = *(uint8_t *)ptr;
+
+        if (xdr_narrow_coder(name, ctx, pdu, iov, &v, UINT8_MAX)) {
+                return -1;
+        }
+        *(uint8_t *)ptr = (uint8_t)v;
+        return 0;
+}
+
+static int
+xdr_uint16_coder(char *name, struct dcerpc_context *ctx,
+                 struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov, void *ptr)
+{
+        uint32_t v = *(uint16_t *)ptr;
+
+        if (xdr_narrow_coder(name, ctx, pdu, iov, &v, UINT16_MAX)) {
+                return -1;
+        }
+        *(uint16_t *)ptr = (uint16_t)v;
+        return 0;
+}
+
+static int
+xdr_uint16_coder_pp(char *name, struct dcerpc_context *ctx,
+                    struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov,
+                    void *ptr, struct dcerpc_uint32_pretty_printer *pp _U_)
+{
+        return xdr_uint16_coder(name, ctx, pdu, iov, ptr);
+}
+
+/* Two unsigned ints, as dcerpc_set_uint64() would align to 8 */
+static int
+xdr_uint64_coder(char *name _U_, struct dcerpc_context *ctx,
+                 struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov, void *ptr)
+{
+        uint64_t *v = ptr;
+        uint32_t hi, lo;
+
+        if (pdu->direction == DCERPC_DECODE) {
+                if (dcerpc_get_uint32(ctx, pdu, iov, &hi) ||
+                    dcerpc_get_uint32(ctx, pdu, iov, &lo)) {
+                        return -1;
+                }
+                *v = (uint64_t)hi << 32 | lo;
+                return 0;
+        }
+        if (dcerpc_set_uint32(ctx, pdu, iov, (uint32_t)(*v >> 32)) ||
+            dcerpc_set_uint32(ctx, pdu, iov, (uint32_t)*v)) {
+                return -1;
+        }
+        return 0;
+}
+
+/* 16 bytes of opaque data, in the big-endian order of [RFC 4122] */
+static int
+xdr_uuid_coder(char *name _U_, struct dcerpc_context *ctx,
+               struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov, void *ptr)
+{
+        struct dcerpc_uuid *uuid = ptr;
+
+        if (pdu->direction == DCERPC_DECODE) {
+                if (dcerpc_get_uint32(ctx, pdu, iov, &uuid->v1) ||
+                    dcerpc_get_uint16(ctx, pdu, iov, &uuid->v2) ||
+                    dcerpc_get_uint16(ctx, pdu, iov, &uuid->v3)) {
+                        return -1;
+                }
+        } else {
+                if (dcerpc_set_uint32(ctx, pdu, iov, uuid->v1) ||
+                    dcerpc_set_uint16(ctx, pdu, iov, uuid->v2) ||
+                    dcerpc_set_uint16(ctx, pdu, iov, uuid->v3)) {
+                        return -1;
+                }
+        }
+        return xdr_opaque_coder(ctx, pdu, iov, uuid->v4, 8);
+}
+
+static int
+xdr_sid_coder(char *name _U_, struct dcerpc_context *ctx,
+              struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov _U_,
+              void *ptr _U_)
+{
+        return dcerpc_xdr_refuse(ctx, pdu, "RPC_SID");
+}
+
+/* ptr is a char **: the length, then the UTF-8 bytes padded to 4 */
+static int
+xdr_string_coder(char *name, struct dcerpc_context *ctx,
+                 struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov, void *ptr)
+{
+        char **sp = ptr;
+        size_t slen;
+        uint32_t len;
+        char *s;
+
+        if (pdu->direction == DCERPC_ENCODE) {
+                s = *sp ? *sp : "";
+                slen = strlen(s);
+                if (slen > DCERPC_BYTES_MAX) {
+                        dcerpc_set_error(ctx, "XDR string %s is too long",
+                                         name ? name : "");
+                        return -1;
+                }
+                len = (uint32_t)slen;
+                if (dcerpc_set_uint32(ctx, pdu, iov, len)) {
+                        return -1;
+                }
+                return xdr_opaque_coder(ctx, pdu, iov, (uint8_t *)s, len);
+        }
+        if (dcerpc_get_uint32(ctx, pdu, iov, &len)) {
+                return -1;
+        }
+        if (len > DCERPC_BYTES_MAX) {
+                dcerpc_set_error(ctx, "XDR string %s of %u bytes",
+                                 name ? name : "", len);
+                return -1;
+        }
+        s = dcerpc_alloc_array(pdu, iov, len, 1);
+        if (s == NULL) {
+                return -1;
+        }
+        if (xdr_opaque_coder(ctx, pdu, iov, (uint8_t *)s, len)) {
+                return -1;
+        }
+        s[len] = '\0';
+        *sp = s;
+        return 0;
+}
+
+static int
+xdr_do_coder(char *name, struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
+             struct dcerpc_iovec *iov, void *ptr, dcerpc_coder coder)
+{
+        return coder(name, ctx, pdu, iov, ptr);
+}
+
+static int
+xdr_union_coder(char *name, struct dcerpc_context *ctx,
+                struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov,
+                uint32_t *switch_is, void *ptr, dcerpc_coder coder)
+{
+        dcerpc_set_switch_is(pdu, *switch_is);
+        return coder(name, ctx, pdu, iov, ptr);
+}
+
+static int
+xdr_carray_coder(char *name, struct dcerpc_context *ctx,
+                 struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov,
+                 uint32_t num, void *ptr, int elem_size, dcerpc_coder coder)
+{
+        uint8_t *data = ptr;
+        uint32_t i;
+
+        if (coder == dcerpc_uint8_coder && elem_size == 1) {
+                return xdr_opaque_coder(ctx, pdu, iov, data, num);
+        }
+        for (i = 0; i < num; i++) {
+                if (coder(name, ctx, pdu, iov,
+                          &data[(size_t)i * elem_size])) {
+                        return -1;
+                }
+        }
+        return 0;
+}
+
+static int
+xdr_ptr_coder(char *name, struct dcerpc_context *dce,
+              struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov, void *ptr,
+              enum ptr_type type, dcerpc_coder coder)
+{
+        uint32_t present = ptr != NULL;
+
+        if (type == PTR_REF) {
+                if (ptr == NULL) {
+                        dcerpc_set_error(dce, "DCERPC NULL [ref] pointer %s",
+                                         name ? name : "");
+                        return -1;
+                }
+                return coder(name, dce, pdu, iov, ptr);
+        }
+        if (xdr_uint32_coder(name, dce, pdu, iov, &present)) {
+                return -1;
+        }
+        if (present > 1) {
+                dcerpc_set_error(dce, "XDR optional-data %s has boolean %u",
+                                 name ? name : "", present);
+                return -1;
+        }
+        if (!present) {
+                return 0;
+        }
+        if (ptr == NULL) {
+                dcerpc_set_error(dce, "XDR %s is present but has no "
+                                 "destination", name ? name : "");
+                return -1;
+        }
+        return coder(name, dce, pdu, iov, ptr);
+}
+
+/* struct dcerpc_bytes: variable-length opaque, the length then the bytes */
+static int
+xdr_bytes_coder(char *name, struct dcerpc_context *ctx,
+                struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov, void *ptr)
+{
+        struct dcerpc_bytes *b = ptr;
+
+        if (xdr_uint32_coder(name, ctx, pdu, iov, &b->len)) {
+                return -1;
+        }
+        if (pdu->direction == DCERPC_DECODE) {
+                if (b->len > DCERPC_BYTES_MAX) {
+                        dcerpc_set_error(ctx, "XDR %s of %u bytes",
+                                         name ? name : "opaque", b->len);
+                        return -1;
+                }
+                b->data = NULL;
+                if (b->len == 0) {
+                        return 0;
+                }
+                b->data = dcerpc_alloc_array(pdu, iov, b->len, 1);
+                if (b->data == NULL) {
+                        return -1;
+                }
+        } else if (b->data == NULL && b->len) {
+                dcerpc_set_error(ctx, "XDR %s has %u bytes and no data",
+                                 name ? name : "opaque", b->len);
+                return -1;
+        }
+        return xdr_opaque_coder(ctx, pdu, iov, b->data, b->len);
+}
+
+/* struct dcerpc_varying_bytes: as opaque, XDR has no maximum on the wire */
+static int
+xdr_varying_bytes_coder(char *name, struct dcerpc_context *ctx,
+                        struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov,
+                        void *ptr)
+{
+        struct dcerpc_varying_bytes *vb = ptr;
+        struct dcerpc_bytes b;
+
+        if (pdu->direction == DCERPC_ENCODE && vb->len > vb->max_count) {
+                return -1;
+        }
+        b.len = vb->len;
+        b.data = vb->data;
+        if (xdr_bytes_coder(name, ctx, pdu, iov, &b)) {
+                return -1;
+        }
+        if (pdu->direction == DCERPC_DECODE) {
+                vb->max_count = b.len;
+                vb->len = b.len;
+                vb->data = b.data;
+        }
+        return 0;
+}
+
+struct dcerpc_coders xdr_coders = {
+        .uint8_coder     = xdr_uint8_coder,
+        .uint16_coder    = xdr_uint16_coder,
+        .uint16_coder_pp = xdr_uint16_coder_pp,
+        .uint32_coder    = xdr_uint32_coder,
+        .uint32_coder_pp = xdr_uint32_coder_pp,
+        .uint64_coder    = xdr_uint64_coder,
+        .uuid_coder      = xdr_uuid_coder,
+        .sid_coder       = xdr_sid_coder,
+        .utf16_coder     = xdr_string_coder,
+        .utf16z_coder    = xdr_string_coder,
+        .unicode_string_coder  = xdr_string_coder,
+        .unicode_stringz_coder = xdr_string_coder,
+        .struct_coder    = xdr_do_coder,
+        .do_coder        = xdr_do_coder,
+        .union_coder     = xdr_union_coder,
+        .carray_coder    = xdr_carray_coder,
+        .scalar_carray_coder = xdr_carray_coder,
+        .ptr_coder       = xdr_ptr_coder,
+        .bytes_coder     = xdr_bytes_coder,
+        .varying_bytes_coder = xdr_varying_bytes_coder,
+};

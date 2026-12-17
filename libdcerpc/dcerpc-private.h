@@ -75,6 +75,10 @@ void dcerpc_pdu_clear_yaml_key(struct dcerpc_pdu *pdu);
 char *dcerpc_pdu_json_key(struct dcerpc_pdu *pdu);
 int dcerpc_json_next_key(struct dcerpc_pdu *pdu, struct dcerpc_iovec *iov);
 /* MS-DTYP packet-form data is always little-endian; calls nest. */
+/* -1, with the error set, for a type that has no XDR form */
+int dcerpc_xdr_refuse(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
+                      const char *type);
+
 void dcerpc_pdu_packet_form_begin(struct dcerpc_pdu *pdu);
 void dcerpc_pdu_packet_form_end(struct dcerpc_pdu *pdu);
 

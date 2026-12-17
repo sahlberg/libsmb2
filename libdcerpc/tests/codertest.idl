@@ -78,6 +78,16 @@ typedef [switch_type(ARM_LEVEL)] union {
 } EMPTY_ARM_UNION;
 
 /*
+ * A [unique] pointer embedded in a structure: in NDR a referent id, and
+ * the value deferred after After; in XDR optional-data, a boolean and
+ * the value in place.
+ */
+typedef struct {
+	[unique] uint32_t *Value;
+	uint32_t After;
+} OPTIONAL_VALUE;
+
+/*
  * A fixed-size byte array: 1-aligned, so Data follows Before at offset 1,
  * and After is padded to offset 12.
  */
@@ -134,4 +144,16 @@ typedef struct {
 	/* No parameters and no return value: empty request and reply */
 	[opnum(0x06)]
 	void NoParams(void);
+
+	[opnum(0x07)]
+	WERROR OptionalValue(
+		[in,ref] OPTIONAL_VALUE *Opt
+	);
+
+	/* NDR: a conformant varying UTF-16 string; XDR: a string */
+	[opnum(0x08)]
+	WERROR StringParam(
+		[in,ref,string,charset(UTF16)] uint16_t *Name,
+		[in] uint32_t After
+	);
 }

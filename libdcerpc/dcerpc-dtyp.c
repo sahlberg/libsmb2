@@ -178,6 +178,9 @@ ace_header_fields_coder(char *name, struct dcerpc_context *dce,
 {
         ACE_HEADER *hdr = ptr;
 
+        if (dcerpc_xdr_refuse(dce, pdu, "ACE_HEADER")) {
+                return -1;
+        }
         if (dcerpc_uint8_pp_coder("AceType", dce, pdu, iov,
                                   &hdr->AceType, &ace_type_pp)) {
                 return -1;
@@ -516,6 +519,9 @@ dcerpc_packet_sid_coder(char *name, struct dcerpc_context *dce,
                         struct dcerpc_iovec *iov,
                         void *ptr)
 {
+        if (dcerpc_xdr_refuse(dce, pdu, "SID")) {
+                return -1;
+        }
         switch (dcerpc_pdu_encoding(pdu)) {
         case ENCODING_NDR:
                 return ndr_packet_sid_coder(name, dce, pdu, iov, ptr);
@@ -538,6 +544,9 @@ packet_form_struct_coder(char *name, struct dcerpc_context *dce,
 {
         int rc;
 
+        if (dcerpc_xdr_refuse(dce, pdu, "ACL or SECURITY_DESCRIPTOR")) {
+                return -1;
+        }
         dcerpc_pdu_packet_form_begin(pdu);
         rc = dcerpc_struct_coder(name, dce, pdu, iov, ptr, coder);
         dcerpc_pdu_packet_form_end(pdu);
@@ -568,6 +577,10 @@ ace_mask_sid_fields_coder(char *name, struct dcerpc_context *dce,
                           void *ptr)
 {
         struct ace_mask_sid *ace = ptr;
+
+        if (dcerpc_xdr_refuse(dce, pdu, "ACE")) {
+                return -1;
+        }
 
         /*
          * AceSize is not part of the YAML/JSON model. On NDR encode it must

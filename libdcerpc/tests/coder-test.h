@@ -40,6 +40,8 @@ enum {
         NDR32_BE,
         NDR64_LE,
         NDR64_BE,
+        /* only run for a case that has known-good XDR */
+        XDR,
         NUM_FLAVORS
 };
 
@@ -60,7 +62,7 @@ struct test_case {
          */
         void *req;
         const char *yaml;
-        /* known-good NDR stub per flavor, NULL where there is none */
+        /* known-good NDR (or XDR) stub per flavor, NULL where there is none */
         struct blob ndr[NUM_FLAVORS];
         /*
          * Flavors whose NDR->YAML->NDR test is known to re-encode to

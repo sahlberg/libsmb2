@@ -31,6 +31,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 
 #include <dcerpc/dcerpc.h>
+#include <dcerpc/dcerpc-dtyp.h>
 
 #include "codertest_coder.h"
 #include "coder-test.h"
@@ -73,6 +74,15 @@ static const uint8_t embedded_tail_ndr64_be[] = {
  * first member is a uint16: Short at 4, Long at 8. 12 bytes is a multiple
  * of 4, so NDR64 adds no padding and both transfer syntaxes agree.
  */
+/*
+ * XDR: no alignment beyond 4, and Small and After are each a 4-byte
+ * unsigned int.
+ */
+static const uint8_t embedded_tail_xdr[] = {
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x22,
+};
+
 static const uint8_t embedded_head_le[] = {
         0x33, 0x00, 0x00, 0x00, 0x55, 0x44, 0x00, 0x00,
         0x99, 0x88, 0x77, 0x66,
@@ -83,6 +93,11 @@ static const uint8_t embedded_head_be[] = {
 };
 
 /* Known-good YAML */
+static const uint8_t embedded_head_xdr[] = {
+        0x00, 0x00, 0x00, 0x33, 0x00, 0x00, 0x44, 0x55,
+        0x66, 0x77, 0x88, 0x99,
+};
+
 static const char embedded_tail_yaml[] =
         "EmbeddedTail: Request\n"
         "  Outer: \n"
@@ -155,6 +170,16 @@ static const uint8_t union_arm_wide_ndr64_be[] = {
         0x33, 0x44,
 };
 
+/* XDR: the enum and the 16-bit fields are 4 bytes, the union is its arm */
+static const uint8_t union_arm_small_xdr[] = {
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x11, 0x22,
+        0x00, 0x00, 0x33, 0x44,
+};
+static const uint8_t union_arm_wide_xdr[] = {
+        0x00, 0x00, 0x00, 0x02, 0x01, 0x02, 0x03, 0x04,
+        0x05, 0x06, 0x07, 0x08, 0x00, 0x00, 0x33, 0x44,
+};
+
 static const char union_arm_small_yaml[] =
         "UnionArm: Request\n"
         "  Level: ArmSmall\n"
@@ -185,6 +210,12 @@ static const uint8_t fixed_bytes_le[] = {
 static const uint8_t fixed_bytes_be[] = {
         0x11, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07,
         0x08, 0x00, 0x00, 0x00, 0x22, 0x33, 0x44, 0x55,
+};
+
+/* XDR: Data is fixed-length opaque, no padding as 8 is a multiple of 4 */
+static const uint8_t fixed_bytes_xdr[] = {
+        0x00, 0x00, 0x00, 0x11, 0x01, 0x02, 0x03, 0x04,
+        0x05, 0x06, 0x07, 0x08, 0x22, 0x33, 0x44, 0x55,
 };
 
 static const char fixed_bytes_yaml[] =
@@ -250,6 +281,15 @@ static const uint8_t ref_bytes_empty_ndr64_be[] = {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 };
 
+/* XDR: the [ref] pointer codes nothing, Body is in place, padded to 4 */
+static const uint8_t ref_bytes_xdr[] = {
+        0x00, 0x00, 0x00, 0x03, 0x11, 0x22, 0x33, 0x00,
+        0x44, 0x55, 0x66, 0x77,
+};
+static const uint8_t ref_bytes_empty_xdr[] = {
+        0x00, 0x00, 0x00, 0x00, 0x44, 0x55, 0x66, 0x77,
+};
+
 static const char ref_bytes_yaml[] =
         "RefBytes: Request\n"
         "  Ref: \n"
@@ -292,6 +332,11 @@ static const uint8_t empty_arm_ndr64_be[] = {
         0x33, 0x44,
 };
 
+/* XDR: the empty arm codes nothing */
+static const uint8_t empty_arm_xdr[] = {
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x33, 0x44,
+};
+
 static const char empty_arm_yaml[] =
         "EmptyArm: Request\n"
         "  Level: ArmSmall\n"
@@ -304,6 +349,105 @@ static const char empty_arm_wide_yaml[] =
         "    Wide: \n"
         "      Big: 72623859790382856\n"
         "  After: 13124\n";
+
+/*
+ * OptionalValue: OPTIONAL_VALUE { [unique] uint32 *Value; uint32 After; }
+ * Value = 0x11223344, After = 0x55667788; and Value NULL.
+ *
+ * NDR: a referent id in place, Value deferred to after the structure.
+ * NDR64: the structure is 8-aligned (the pointer), so it is padded from
+ * 12 to 16 before Value. XDR: optional-data, a boolean and then Value.
+ */
+static const uint8_t optional_value_ndr32_le[] = {
+        0x55, 0x70, 0x74, 0x72, 0x88, 0x77, 0x66, 0x55,
+        0x44, 0x33, 0x22, 0x11,
+};
+static const uint8_t optional_value_ndr32_be[] = {
+        0x72, 0x74, 0x70, 0x55, 0x55, 0x66, 0x77, 0x88,
+        0x11, 0x22, 0x33, 0x44,
+};
+static const uint8_t optional_value_ndr64_le[] = {
+        0x55, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x55,
+        0x88, 0x77, 0x66, 0x55, 0x00, 0x00, 0x00, 0x00,
+        0x44, 0x33, 0x22, 0x11,
+};
+static const uint8_t optional_value_ndr64_be[] = {
+        0x55, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x55,
+        0x55, 0x66, 0x77, 0x88, 0x00, 0x00, 0x00, 0x00,
+        0x11, 0x22, 0x33, 0x44,
+};
+static const uint8_t optional_value_xdr[] = {
+        0x00, 0x00, 0x00, 0x01, 0x11, 0x22, 0x33, 0x44,
+        0x55, 0x66, 0x77, 0x88,
+};
+static const uint8_t optional_null_ndr32_le[] = {
+        0x00, 0x00, 0x00, 0x00, 0x88, 0x77, 0x66, 0x55,
+};
+static const uint8_t optional_null_ndr32_be[] = {
+        0x00, 0x00, 0x00, 0x00, 0x55, 0x66, 0x77, 0x88,
+};
+static const uint8_t optional_null_ndr64_le[] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x88, 0x77, 0x66, 0x55, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t optional_null_ndr64_be[] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x55, 0x66, 0x77, 0x88, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t optional_null_xdr[] = {
+        0x00, 0x00, 0x00, 0x00, 0x55, 0x66, 0x77, 0x88,
+};
+
+static const char optional_value_yaml[] =
+        "OptionalValue: Request\n"
+        "  Opt: \n"
+        "    Value: 287454020\n"
+        "    After: 1432778632\n";
+static const char optional_null_yaml[] =
+        "OptionalValue: Request\n"
+        "  Opt: \n"
+        "    After: 1432778632\n";
+
+/*
+ * StringParam: Name = "abc", After = 0x11223344.
+ *
+ * NDR: max_count, offset and actual_count (8 bytes each in NDR64), then
+ * the UTF-16 units with the NUL. XDR: the length and the bytes, padded
+ * to 4, without a NUL.
+ */
+static const uint8_t string_param_ndr32_le[] = {
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x61, 0x00, 0x62, 0x00,
+        0x63, 0x00, 0x00, 0x00, 0x44, 0x33, 0x22, 0x11,
+};
+static const uint8_t string_param_ndr32_be[] = {
+        0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x04, 0x00, 0x61, 0x00, 0x62,
+        0x00, 0x63, 0x00, 0x00, 0x11, 0x22, 0x33, 0x44,
+};
+static const uint8_t string_param_ndr64_le[] = {
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x61, 0x00, 0x62, 0x00, 0x63, 0x00, 0x00, 0x00,
+        0x44, 0x33, 0x22, 0x11,
+};
+static const uint8_t string_param_ndr64_be[] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04,
+        0x00, 0x61, 0x00, 0x62, 0x00, 0x63, 0x00, 0x00,
+        0x11, 0x22, 0x33, 0x44,
+};
+static const uint8_t string_param_xdr[] = {
+        0x00, 0x00, 0x00, 0x03, 0x61, 0x62, 0x63, 0x00,
+        0x11, 0x22, 0x33, 0x44,
+};
+
+static const char string_param_yaml[] =
+        "StringParam: Request\n"
+        "  Name: abc\n"
+        "  After: 287454020\n";
 
 /*
  * NoParams: no parameters and a void return, so the request and the
@@ -325,7 +469,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_EmbeddedTail_req),
           NULL, embedded_tail_yaml,
           { BLOB(embedded_tail_ndr32_le), BLOB(embedded_tail_ndr32_be),
-            BLOB(embedded_tail_ndr64_le), BLOB(embedded_tail_ndr64_be) },
+            BLOB(embedded_tail_ndr64_le), BLOB(embedded_tail_ndr64_be),
+            BLOB(embedded_tail_xdr) },
           0, NULL },
         { "EmbeddedHead request: start alignment of an embedded structure",
           "EmbeddedHead",
@@ -333,7 +478,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_EmbeddedHead_req),
           NULL, embedded_head_yaml,
           { BLOB(embedded_head_le), BLOB(embedded_head_be),
-            BLOB(embedded_head_le), BLOB(embedded_head_be) },
+            BLOB(embedded_head_le), BLOB(embedded_head_be),
+            BLOB(embedded_head_xdr) },
           0, NULL },
         { "UnionArm request, 2-aligned arm: NDR32 aligns the arm to itself",
           "UnionArm",
@@ -341,7 +487,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_UnionArm_req),
           NULL, union_arm_small_yaml,
           { BLOB(union_arm_small_ndr32_le), BLOB(union_arm_small_ndr32_be),
-            BLOB(union_arm_small_ndr64_le), BLOB(union_arm_small_ndr64_be) },
+            BLOB(union_arm_small_ndr64_le), BLOB(union_arm_small_ndr64_be),
+            BLOB(union_arm_small_xdr) },
           0, NULL },
         { "UnionArm request, 8-aligned arm",
           "UnionArm",
@@ -349,7 +496,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_UnionArm_req),
           NULL, union_arm_wide_yaml,
           { BLOB(union_arm_wide_ndr32_le), BLOB(union_arm_wide_ndr32_be),
-            BLOB(union_arm_wide_ndr64_le), BLOB(union_arm_wide_ndr64_be) },
+            BLOB(union_arm_wide_ndr64_le), BLOB(union_arm_wide_ndr64_be),
+            BLOB(union_arm_wide_xdr) },
           0, NULL },
         { "FixedBytes request: a fixed-size byte array",
           "FixedBytes",
@@ -357,7 +505,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_FixedBytes_req),
           NULL, fixed_bytes_yaml,
           { BLOB(fixed_bytes_le), BLOB(fixed_bytes_be),
-            BLOB(fixed_bytes_le), BLOB(fixed_bytes_be) },
+            BLOB(fixed_bytes_le), BLOB(fixed_bytes_be),
+            BLOB(fixed_bytes_xdr) },
           0, NULL },
         { "RefBytes request: an embedded [ref] pointer to a byte array",
           "RefBytes",
@@ -365,7 +514,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_RefBytes_req),
           NULL, ref_bytes_yaml,
           { BLOB(ref_bytes_ndr32_le), BLOB(ref_bytes_ndr32_be),
-            BLOB(ref_bytes_ndr64_le), BLOB(ref_bytes_ndr64_be) },
+            BLOB(ref_bytes_ndr64_le), BLOB(ref_bytes_ndr64_be),
+            BLOB(ref_bytes_xdr) },
           0, NULL },
         { "RefBytes request: an embedded [ref] pointer to an empty byte array",
           "RefBytes",
@@ -373,7 +523,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_RefBytes_req),
           NULL, ref_bytes_empty_yaml,
           { BLOB(ref_bytes_empty_ndr32_le), BLOB(ref_bytes_empty_ndr32_be),
-            BLOB(ref_bytes_empty_ndr64_le), BLOB(ref_bytes_empty_ndr64_be) },
+            BLOB(ref_bytes_empty_ndr64_le), BLOB(ref_bytes_empty_ndr64_be),
+            BLOB(ref_bytes_empty_xdr) },
           0, NULL },
         { "EmptyArm request: an empty union arm",
           "EmptyArm",
@@ -381,7 +532,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_EmptyArm_req),
           NULL, empty_arm_yaml,
           { BLOB(empty_arm_ndr32_le), BLOB(empty_arm_ndr32_be),
-            BLOB(empty_arm_ndr64_le), BLOB(empty_arm_ndr64_be) },
+            BLOB(empty_arm_ndr64_le), BLOB(empty_arm_ndr64_be),
+            BLOB(empty_arm_xdr) },
           0, NULL },
         { "EmptyArm request: the non-empty arm of a union with an empty one",
           "EmptyArm",
@@ -389,7 +541,35 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_EmptyArm_req),
           NULL, empty_arm_wide_yaml,
           { BLOB(union_arm_wide_ndr32_le), BLOB(union_arm_wide_ndr32_be),
-            BLOB(union_arm_wide_ndr64_le), BLOB(union_arm_wide_ndr64_be) },
+            BLOB(union_arm_wide_ndr64_le), BLOB(union_arm_wide_ndr64_be),
+            BLOB(union_arm_wide_xdr) },
+          0, NULL },
+        { "OptionalValue request: an embedded [unique] pointer",
+          "OptionalValue",
+          codertest_OptionalValue_req_coder,
+          sizeof(struct codertest_OptionalValue_req),
+          NULL, optional_value_yaml,
+          { BLOB(optional_value_ndr32_le), BLOB(optional_value_ndr32_be),
+            BLOB(optional_value_ndr64_le), BLOB(optional_value_ndr64_be),
+            BLOB(optional_value_xdr) },
+          0, NULL },
+        { "OptionalValue request: an embedded NULL [unique] pointer",
+          "OptionalValue",
+          codertest_OptionalValue_req_coder,
+          sizeof(struct codertest_OptionalValue_req),
+          NULL, optional_null_yaml,
+          { BLOB(optional_null_ndr32_le), BLOB(optional_null_ndr32_be),
+            BLOB(optional_null_ndr64_le), BLOB(optional_null_ndr64_be),
+            BLOB(optional_null_xdr) },
+          0, NULL },
+        { "StringParam request: a [string] parameter",
+          "StringParam",
+          codertest_StringParam_req_coder,
+          sizeof(struct codertest_StringParam_req),
+          NULL, string_param_yaml,
+          { BLOB(string_param_ndr32_le), BLOB(string_param_ndr32_be),
+            BLOB(string_param_ndr64_le), BLOB(string_param_ndr64_be),
+            BLOB(string_param_xdr) },
           0, NULL },
         { "NoParams request: no parameters",
           "NoParams",
@@ -397,7 +577,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_NoParams_req),
           NULL, no_params_req_yaml,
           { { no_params_ndr, 0 }, { no_params_ndr, 0 },
-            { no_params_ndr, 0 }, { no_params_ndr, 0 } },
+            { no_params_ndr, 0 }, { no_params_ndr, 0 },
+            { no_params_ndr, 0 } },
           0, NULL },
         { "NoParams reply: no parameters and no return value",
           "NoParams",
@@ -405,7 +586,8 @@ static const struct test_case test_cases[] = {
           sizeof(struct codertest_NoParams_rep),
           &no_params_req, no_params_rep_yaml,
           { { no_params_ndr, 0 }, { no_params_ndr, 0 },
-            { no_params_ndr, 0 }, { no_params_ndr, 0 } },
+            { no_params_ndr, 0 }, { no_params_ndr, 0 },
+            { no_params_ndr, 0 } },
           0, NULL },
 };
 
@@ -424,13 +606,15 @@ static int test_pdu_flags(void)
                         DCERPC_BIG_ENDIAN,
                 DCERPC_ENCODE | ENCODING_YAML,
                 DCERPC_DECODE | ENCODING_JSON,
+                DCERPC_ENCODE | ENCODING_XDR,
         };
         static const uint32_t invalid[] = {
                 DCERPC_ENCODE | ENCODING_NDR | 0x00000100U,
                 DCERPC_DECODE | ENCODING_NDR | 0x10000000U,
-                DCERPC_ENCODE | 3,
+                DCERPC_ENCODE | 4,
                 DCERPC_ENCODE | ENCODING_YAML | DCERPC_NDR64,
                 DCERPC_DECODE | ENCODING_JSON | DCERPC_BIG_ENDIAN,
+                DCERPC_DECODE | ENCODING_XDR | DCERPC_BIG_ENDIAN,
         };
         struct dcerpc_context *dce;
         struct dcerpc_pdu *pdu;
@@ -695,6 +879,46 @@ static int test_unicode_string_length(void)
         return failed;
 }
 
+/* DCE/RPC-only types have no XDR form: coding one fails */
+static int test_xdr_refuses_sid(void)
+{
+        struct dcerpc_context *dce;
+        struct dcerpc_iovec iov = {0};
+        struct dcerpc_pdu *pdu;
+        RPC_SID sid = {
+                .Revision = 1,
+                .SubAuthorityCount = 1,
+                .IdentifierAuthority = { 0, 0, 0, 0, 0, 5 },
+                .SubAuthority = { 21 },
+        };
+        int failed = 0;
+
+        printf("XDR refuses an RPC_SID\n");
+        dce = dcerpc_create_context(NULL);
+        if (dce == NULL) {
+                return 1;
+        }
+        pdu = dcerpc_allocate_pdu(dce, DCERPC_ENCODE | ENCODING_XDR,
+                                  sizeof(RPC_SID));
+        if (pdu == NULL) {
+                printf("  %s\n", dcerpc_get_error(dce));
+                failed = 1;
+        } else if (dcerpc_sid_coder("Sid", dce, pdu, &iov, &sid) == 0) {
+                printf("  an RPC_SID encoded\n");
+                failed = 1;
+        } else if (strstr(dcerpc_get_error(dce), "XDR") == NULL) {
+                printf("  unexpected error \"%s\"\n", dcerpc_get_error(dce));
+                failed = 1;
+        }
+        if (pdu) {
+                dcerpc_free_pdu(dce, pdu);
+        }
+        dcerpc_free_iovec(&iov);
+        printf("  %s\n", failed ? "FAIL" : "PASS");
+        dcerpc_destroy_context(dce);
+        return failed;
+}
+
 int main(void)
 {
         int ret = test_pdu_flags();
@@ -703,6 +927,7 @@ int main(void)
 
         ret |= test_growable_iovec();
         ret |= test_no_smb2();
+        ret |= test_xdr_refuses_sid();
         return run_coder_tests(test_cases,
                                sizeof(test_cases) / sizeof(test_cases[0])) |
                 ret;
