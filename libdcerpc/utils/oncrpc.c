@@ -54,6 +54,7 @@ static const struct program {
         p_syntax_id_t *interface;       /* .vers is the program version */
         struct dcerpc_procedure *procs;
 } programs[] = {
+        { pmap2_PROGRAM, &pmap2_interface, pmap2_procs },
         { pmap3_PROGRAM, &pmap3_interface, pmap3_procs },
 };
 

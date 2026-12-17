@@ -1,0 +1,3 @@
+# Every registration: program, version, transport and port, as a linked
+# list.
+pmap2.DUMP: Request

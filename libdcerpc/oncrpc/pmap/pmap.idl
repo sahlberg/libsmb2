@@ -5,7 +5,60 @@
  * interface of its own, with the same uuid, on the same pipe.
  */
 
-/* Portmapper version 3, rpcbind */
+/* Portmapper version 2 ([RFC 1833] 3) */
+
+[
+  uuid(546d64c7-6cfe-4db7-8c89-d77706a55e55),
+  version(2.0),
+  program(100000),
+  helpstring("Portmapper"),
+  endpoint("ncacn_np:[\\pipe\\pmap]"),
+  pointer_default(unique)
+]
+interface pmap2
+{
+
+/* The transport of a mapping */
+typedef [v1_enum] enum {
+	IPPROTO_TCP = 6,
+	IPPROTO_UDP = 17
+} ipproto;
+
+/* A program registration ([RFC 1833] 3.1) */
+typedef struct {
+	uint32_t prog;
+	uint32_t vers;
+	ipproto prot;
+	uint32_t port;
+} mapping;
+
+/* The registrations, a list ([RFC 1833] 3.1 pmaplist) */
+typedef struct pmaplist {
+	mapping map;
+	[unique] struct pmaplist *next;
+} pmaplist;
+
+	[opnum(0)]
+	void NULL(void);
+
+	/*
+	 * The port of program prog version vers over prot, or 0 if it is
+	 * not registered. port is not used.
+	 */
+	[opnum(3)]
+	void GETPORT(
+		[in,ref] mapping *mapping,
+		[out,ref] uint32_t *port
+	);
+
+	/* Every registration */
+	[opnum(4)]
+	void DUMP(
+		[out,ref] pmaplist **list
+	);
+}
+
+/* Portmapper version 3, rpcbind ([RFC 1833] 2) */
 
 [
   uuid(546d64c7-6cfe-4db7-8c89-d77706a55e55),

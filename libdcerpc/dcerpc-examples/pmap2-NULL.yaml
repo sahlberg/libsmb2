@@ -1,0 +1,2 @@
+# Does nothing: checks that the portmapper answers.
+pmap2.NULL: Request
