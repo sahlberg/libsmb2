@@ -296,6 +296,17 @@ struct dcerpc_schannel;
 int dcerpc_set_schannel(struct dcerpc_context *dce,
                         struct dcerpc_schannel *sch, int auth_level,
                         const char *domain, const char *computer);
+/*
+ * cb is called with the NDR stub data of each request once it is
+ * encoded (reply 0), and of each reply before it is decoded (reply 1):
+ * without the PDU header, the fragmentation and the auth trailer, and
+ * after a sealed reply is unsealed. NULL turns it off.
+ */
+typedef void (*dcerpc_stub_cb)(struct dcerpc_context *dce, int reply,
+                               const uint8_t *stub, size_t len,
+                               void *private_data);
+void dcerpc_set_stub_cb(struct dcerpc_context *dce, dcerpc_stub_cb cb,
+                        void *private_data);
 
 /*
  * Free a dcerpc context. Always closes an open named pipe (best-effort).

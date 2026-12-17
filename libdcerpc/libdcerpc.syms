@@ -105,6 +105,7 @@ dcerpc_set_length_is
 dcerpc_set_request
 dcerpc_set_schannel
 dcerpc_set_size_is
+dcerpc_set_stub_cb
 dcerpc_set_switch_is
 dcerpc_set_uint8
 dcerpc_set_unicode_max_length

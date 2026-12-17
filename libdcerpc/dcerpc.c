@@ -234,6 +234,8 @@ struct dcerpc_context {
         char *auth_computer;
         int header_sign;
         int pipe_failed;
+        dcerpc_stub_cb stub_cb;
+        void *stub_cb_data;
         char error_string[1024];
 };
 
@@ -2970,6 +2972,10 @@ dcerpc_finish_call_from_reasm(struct dcerpc_context *dce,
                 return;
         }
 
+        if (dce->stub_cb && iov.max_offset >= 24) {
+                dce->stub_cb(dce, 1, iov.buf + 24, iov.max_offset - 24,
+                             dce->stub_cb_data);
+        }
         if (dcerpc_pdu_coder(dce, pdu, &iov, PDU_TYPE_RESPONSE)) {
                 dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
                 return;
@@ -3433,6 +3439,10 @@ dcerpc_call_async(struct dcerpc_context *dce,
                 return -1;
         }
         len = iov.offset;
+        if (dce->stub_cb) {
+                dce->stub_cb(dce, 0, iov.buf + 24, len - 24,
+                             dce->stub_cb_data);
+        }
 
         pdu->coder = rep_coder;
         pdu->decode_size = decode_size;
@@ -4201,6 +4211,14 @@ dcerpc_open_async(struct dcerpc_context *dce, dcerpc_cb cb _U_,
         return dcerpc_need_smb2(dce);
 }
 #endif /* HAVE_LIBSMB2 */
+
+void
+dcerpc_set_stub_cb(struct dcerpc_context *dce, dcerpc_stub_cb cb,
+                   void *private_data)
+{
+        dce->stub_cb = cb;
+        dce->stub_cb_data = private_data;
+}
 
 const char *
 dcerpc_get_error(struct dcerpc_context *dce)
