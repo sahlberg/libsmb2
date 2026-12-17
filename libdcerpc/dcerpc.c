@@ -473,6 +473,8 @@ struct dcerpc_coders yaml_coders;
 struct dcerpc_coders json_coders;
 struct dcerpc_coders xdr_coders;
 
+#define DCERPC_MAX_PTR_DEPTH 1024
+
 static int xdr_opaque_coder(struct dcerpc_context *ctx,
                             struct dcerpc_pdu *pdu,
                             struct dcerpc_iovec *iov,
@@ -593,6 +595,11 @@ struct dcerpc_pdu {
         int awaiting_verifier; /* The request has consumed a Schannel sequence number. */
 
         int top_level;
+        /*
+         * How deep pointers are nested: a recursive type such as a linked
+         * list is coded by recursion, so its length is limited.
+         */
+        int ptr_depth;
         /*
          * Full pointers are numbered 1, 2, ... and a reply continues after
          * the highest one of its request (dcerpc_set_full_pointer_id()),
@@ -1966,11 +1973,20 @@ dcerpc_ptr_coder(char *name, struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
                  struct dcerpc_iovec *iov, void *ptr,
                  enum ptr_type type, dcerpc_coder coder)
 {
-        if (pdu->coders->ptr_coder) {
-                return pdu->coders->ptr_coder(name, dce, pdu, iov,
-                                              ptr, type, coder);
+        int ret;
+
+        if (pdu->coders->ptr_coder == NULL) {
+                return -1;
         }
-        return -1;
+        if (pdu->ptr_depth >= DCERPC_MAX_PTR_DEPTH) {
+                dcerpc_set_error(dce, "DCERPC pointers nested more than %d "
+                                 "deep", DCERPC_MAX_PTR_DEPTH);
+                return -1;
+        }
+        pdu->ptr_depth++;
+        ret = pdu->coders->ptr_coder(name, dce, pdu, iov, ptr, type, coder);
+        pdu->ptr_depth--;
+        return ret;
 }
 
 int
@@ -5977,7 +5993,7 @@ dcerpc_process_deferred_range(struct dcerpc_context *ctx,
                               struct dcerpc_pdu *pdu,
                               struct dcerpc_iovec *iov, int from, int to)
 {
-        int idx, nested;
+        int idx, nested, ret;
 
         for (idx = from; idx < to; idx++) {
                 /* a copy: coding the referent may grow the array */
@@ -5990,9 +6006,19 @@ dcerpc_process_deferred_range(struct dcerpc_context *ctx,
                 if (ndr_do_coder("DEFERRED", ctx, pdu, iov, dp.ptr, dp.coder)) {
                         return -1;
                 }
-                if (pdu->max_ptr != nested &&
-                    dcerpc_process_deferred_range(ctx, pdu, iov, nested,
-                                                  pdu->max_ptr)) {
+                if (pdu->max_ptr == nested) {
+                        continue;
+                }
+                if (pdu->ptr_depth >= DCERPC_MAX_PTR_DEPTH) {
+                        dcerpc_set_error(ctx, "DCERPC pointers nested more "
+                                         "than %d deep", DCERPC_MAX_PTR_DEPTH);
+                        return -1;
+                }
+                pdu->ptr_depth++;
+                ret = dcerpc_process_deferred_range(ctx, pdu, iov, nested,
+                                                    pdu->max_ptr);
+                pdu->ptr_depth--;
+                if (ret) {
                         return -1;
                 }
         }

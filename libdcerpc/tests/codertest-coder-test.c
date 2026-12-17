@@ -1049,6 +1049,89 @@ static int test_xdr_refuses_sid(void)
         return failed;
 }
 
+/*
+ * A linked list is coded by recursion, so a reply with a very long one
+ * must fail at the nesting limit instead of overflowing the stack.
+ */
+static int test_deep_list(void)
+{
+        static const uint32_t flavors[] = {
+                ENCODING_XDR, ENCODING_NDR, ENCODING_NDR | DCERPC_NDR64,
+        };
+        const int n = 100000;
+        struct codertest_ListNodes_req req = {0};
+        struct dcerpc_context *dce;
+        int failed = 0;
+        size_t f;
+
+        printf("A list of %d nodes is too deep\n", n);
+        dce = dcerpc_create_context(NULL);
+        if (dce == NULL) {
+                return 1;
+        }
+        for (f = 0; f < sizeof(flavors) / sizeof(flavors[0]); f++) {
+                int xdr = flavors[f] == ENCODING_XDR;
+                size_t word = flavors[f] & DCERPC_NDR64 ? 8 : 4;
+                size_t len = word + (size_t)n * 2 * word;
+                uint8_t *buf = calloc(1, len);
+                struct dcerpc_iovec iov = { .buf = buf, .max_offset = len };
+                struct dcerpc_pdu *pdu;
+                size_t o;
+                int i;
+
+                if (buf == NULL) {
+                        failed = 1;
+                        break;
+                }
+                /*
+                 * XDR: TRUE, Value for each node, then FALSE. NDR: the
+                 * referent of List, then Value and the Next referent (big
+                 * enough to be read as non-zero in either byte order) of
+                 * each node, the last one NULL.
+                 */
+                for (i = 0, o = 0; i < n; i++) {
+                        if (xdr) {
+                                buf[o + 3] = 1;
+                        } else {
+                                buf[o] = 1;
+                        }
+                        o += word;
+                        buf[o] = 7;
+                        o += word;
+                }
+                if (!xdr) {
+                        memset(buf + o - word, 0, word);
+                        len = o;
+                } else {
+                        len = o + 4;
+                }
+                iov.max_offset = len;
+
+                pdu = dcerpc_allocate_pdu(dce, DCERPC_DECODE | flavors[f],
+                                          sizeof(struct codertest_ListNodes_rep));
+                if (pdu == NULL) {
+                        free(buf);
+                        failed = 1;
+                        break;
+                }
+                dcerpc_set_request(pdu, &req);
+                if (codertest_ListNodes_rep_coder("Response", dce, pdu, &iov,
+                                dcerpc_get_pdu_payload(pdu)) == 0) {
+                        printf("  0x%08x: decoded\n", flavors[f]);
+                        failed = 1;
+                } else if (strstr(dcerpc_get_error(dce), "nested") == NULL) {
+                        printf("  0x%08x: unexpected error \"%s\"\n",
+                               flavors[f], dcerpc_get_error(dce));
+                        failed = 1;
+                }
+                dcerpc_free_pdu(dce, pdu);
+                free(buf);
+        }
+        printf("  %s\n", failed ? "FAIL" : "PASS");
+        dcerpc_destroy_context(dce);
+        return failed;
+}
+
 int main(void)
 {
         int ret = test_pdu_flags();
@@ -1058,6 +1141,7 @@ int main(void)
         ret |= test_growable_iovec();
         ret |= test_no_smb2();
         ret |= test_xdr_refuses_sid();
+        ret |= test_deep_list();
         return run_coder_tests(test_cases,
                                sizeof(test_cases) / sizeof(test_cases[0])) |
                 ret;
