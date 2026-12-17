@@ -16,6 +16,25 @@
 interface pmap3
 {
 
+/* A program registration ([RFC 1833] 2.1) */
+typedef struct {
+	uint32_t r_prog;
+	uint32_t r_vers;
+	[ref,string,charset(UTF16)] uint16_t *r_netid;
+	[ref,string,charset(UTF16)] uint16_t *r_addr;
+	[ref,string,charset(UTF16)] uint16_t *r_owner;
+} rpcb;
+
 	[opnum(0)]
 	void NULL(void);
+
+	/*
+	 * The universal address of program r_prog version r_vers on
+	 * transport r_netid, or "" if it is not registered.
+	 */
+	[opnum(3)]
+	void GETADDR(
+		[in,ref] rpcb *rpcb,
+		[out,ref,string,charset(UTF16)] uint16_t *addr
+	);
 }
