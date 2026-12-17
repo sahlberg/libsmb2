@@ -28,6 +28,14 @@ target_compile_definitions(dcerpc-tool PRIVATE
     DCERPC_CODER_DIR="${INSTALL_LIB_DIR}/libdcerpc/coders")
 install(FILES dcerpc.1 DESTINATION ${INSTALL_MAN_DIR}/man1)
 
+# The target name "oncrpc" belongs to the coder library
+add_executable(oncrpc-tool oncrpc.c)
+set_target_properties(oncrpc-tool PROPERTIES OUTPUT_NAME oncrpc)
+target_compile_options(oncrpc-tool PRIVATE -Wall -Werror)
+target_link_libraries(oncrpc-tool oncrpc)
+install(TARGETS oncrpc-tool RUNTIME DESTINATION ${INSTALL_BIN_DIR})
+install(FILES oncrpc.1 DESTINATION ${INSTALL_MAN_DIR}/man1)
+
 if(CURSES_FOUND)
   target_link_libraries(winreg-tui ${CURSES_LIBRARIES})
   target_include_directories(winreg-tui PRIVATE ${CURSES_INCLUDE_DIRS})
