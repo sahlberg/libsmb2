@@ -16,7 +16,12 @@ AM_CPPFLAGS = \
 	-I$(top_builddir)/epm \
 	$(LIBSMB2_CFLAGS) \
 	"-D_U_=__attribute__((unused))" \
+	-DDCERPC_CODER_DIR=\"$(coderdir)\" \
 	-Wall -Werror
+
+# IDL-generated coders for services that are not part of libdcerpc,
+# installed as <service>.so: "dcerpc" loads the one its URL names
+coderdir = $(pkglibdir)/coders
 
 LDADD = ../libdcerpc.la $(LIBSMB2_LIBS)
 winreg_tui_LDADD = $(LDADD) -lncurses

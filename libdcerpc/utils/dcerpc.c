@@ -36,6 +36,10 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #define discard_const(ptr) ((void *)((intptr_t)(ptr)))
 #endif
 
+#ifndef DCERPC_CODER_DIR
+#define DCERPC_CODER_DIR "/usr/local/lib/libdcerpc/coders"
+#endif
+
 int is_finished;
 struct dcerpc_service *service;
 
@@ -70,6 +74,8 @@ int usage(int status)
                 "                      the file name without \"_coder.so\" and the\n"
                 "                      object must export <name>_interface and\n"
                 "                      <name>_procs.\n\n"
+                "A service that is neither built in nor loaded with -c is\n"
+                "loaded from " DCERPC_CODER_DIR "/<service-name>.so.\n\n"
                 "URL format: "
                 "smb://[<domain;][<username>@]<host>[:<port>]/IPC$/<service-name>\n"
                 "Request file is YAML (or stdin if omitted). Multiple requests\n"
@@ -414,6 +420,38 @@ load_coder(const char *path)
         return 0;
 }
 
+static struct dcerpc_service *
+find_service(const char *name)
+{
+        struct dcerpc_service *s;
+
+        for (s = dcerpc_services; s; s = s->next) {
+                if (!strcmp(s->name, name)) {
+                        return s;
+                }
+        }
+        return NULL;
+}
+
+/* The coder for service name installed as DCERPC_CODER_DIR/<name>.so */
+static struct dcerpc_service *
+load_installed_coder(const char *name)
+{
+        char path[4096];
+
+        if (name[0] == '\0' || strchr(name, '/')) {
+                return NULL;
+        }
+        snprintf(path, sizeof(path), "%s/%s.so", DCERPC_CODER_DIR, name);
+        if (access(path, F_OK)) {
+                return NULL;
+        }
+        if (load_coder(path)) {
+                exit(9);
+        }
+        return find_service(name);
+}
+
 void do_request(struct dcerpc_context *dce);
 
 void si_cb(struct dcerpc_context *dce, int status,
@@ -751,10 +789,9 @@ int main(int argc, char *argv[])
 		exit(10);
         }
 
-        for (service = dcerpc_services; service; service = service->next) {
-                if (!strcmp(service->name, url->path)) {
-                        break;
-                }
+        service = find_service(url->path);
+        if (service == NULL) {
+                service = load_installed_coder(url->path);
         }
         if (service == NULL) {
                 printf("Could not find a service with the name %s\n", url->path);

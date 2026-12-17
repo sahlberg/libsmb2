@@ -22,6 +22,10 @@ foreach(SRC ${SOURCES})
 endforeach()
 
 target_link_libraries(dcerpc-tool ${CMAKE_DL_LIBS})
+# IDL-generated coders for services that are not part of libdcerpc,
+# installed as <service>.so: "dcerpc" loads the one its URL names
+target_compile_definitions(dcerpc-tool PRIVATE
+    DCERPC_CODER_DIR="${INSTALL_LIB_DIR}/libdcerpc/coders")
 install(FILES dcerpc.1 DESTINATION ${INSTALL_MAN_DIR}/man1)
 
 if(CURSES_FOUND)

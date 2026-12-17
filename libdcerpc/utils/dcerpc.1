@@ -196,6 +196,18 @@ Close: Request
 .B NTLM_USER_FILE
 The file with the NTLM passwords, see
 .BR AUTHENTICATION .
+.SH FILES
+.TP
+.IB libdir /libdcerpc/coders/ service .so
+The coder for a service that is not part of libdcerpc, such as the
+axpy example.
+When the URL names a service that is neither built in nor loaded with
+.BR \-c ,
+.B dcerpc
+loads it from this file, as if it had been given with
+.BR \-c .
+.B dcerpc \-h
+prints the directory.
 .SH EXIT STATUS
 .TP
 .B 0
