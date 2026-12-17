@@ -69,6 +69,15 @@ typedef [switch_type(ARM_LEVEL)] union {
 } ARM_UNION;
 
 /*
+ * ARM_UNION with an empty arm: ArmSmall codes nothing after the
+ * discriminant. NDR64 still aligns the (empty) arm to the largest arm.
+ */
+typedef [switch_type(ARM_LEVEL)] union {
+	[case(ArmSmall)] ;
+	[case(ArmWide)] WIDE_ARM Wide;
+} EMPTY_ARM_UNION;
+
+/*
  * A fixed-size byte array: 1-aligned, so Data follows Before at offset 1,
  * and After is padded to offset 12.
  */
@@ -113,5 +122,12 @@ typedef struct {
 	[opnum(0x04)]
 	WERROR RefBytes(
 		[in,ref] REF_BYTES *Ref
+	);
+
+	[opnum(0x05)]
+	WERROR EmptyArm(
+		[in] ARM_LEVEL Level,
+		[in,switch_is(Level)] EMPTY_ARM_UNION *Union,
+		[in] uint16_t After
 	);
 }

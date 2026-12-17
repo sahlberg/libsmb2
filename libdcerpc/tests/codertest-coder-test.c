@@ -266,6 +266,45 @@ static const char ref_bytes_empty_yaml[] =
         "    Body:\n"
         "    After: 1146447479\n";
 
+/*
+ * EmptyArm: ARM_LEVEL Level; [switch_is(Level)] EMPTY_ARM_UNION Union;
+ * uint16 After, where ArmSmall is an empty arm and ArmWide is UnionArm's
+ * WIDE_ARM. Level = ArmSmall, After = 0x3344.
+ *
+ * NDR32: nothing follows the 16-bit discriminant, so After is at 4.
+ * NDR64: the arm is aligned to the largest arm (8) even when it is
+ * empty, so After is at 16. ArmWide is coded as in UnionArm.
+ */
+static const uint8_t empty_arm_ndr32_le[] = {
+        0x01, 0x00, 0x01, 0x00, 0x44, 0x33,
+};
+static const uint8_t empty_arm_ndr32_be[] = {
+        0x00, 0x01, 0x00, 0x01, 0x33, 0x44,
+};
+static const uint8_t empty_arm_ndr64_le[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x44, 0x33,
+};
+static const uint8_t empty_arm_ndr64_be[] = {
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x33, 0x44,
+};
+
+static const char empty_arm_yaml[] =
+        "EmptyArm: Request\n"
+        "  Level: ArmSmall\n"
+        "  Union:\n"
+        "  After: 13124\n";
+static const char empty_arm_wide_yaml[] =
+        "EmptyArm: Request\n"
+        "  Level: ArmWide\n"
+        "  Union:\n"
+        "    Wide: \n"
+        "      Big: 72623859790382856\n"
+        "  After: 13124\n";
+
 static const struct test_case test_cases[] = {
         { "EmbeddedTail request: NDR64 trailing padding of an embedded structure",
           "EmbeddedTail",
@@ -322,6 +361,22 @@ static const struct test_case test_cases[] = {
           NULL, ref_bytes_empty_yaml,
           { BLOB(ref_bytes_empty_ndr32_le), BLOB(ref_bytes_empty_ndr32_be),
             BLOB(ref_bytes_empty_ndr64_le), BLOB(ref_bytes_empty_ndr64_be) },
+          0, NULL },
+        { "EmptyArm request: an empty union arm",
+          "EmptyArm",
+          codertest_EmptyArm_req_coder,
+          sizeof(struct codertest_EmptyArm_req),
+          NULL, empty_arm_yaml,
+          { BLOB(empty_arm_ndr32_le), BLOB(empty_arm_ndr32_be),
+            BLOB(empty_arm_ndr64_le), BLOB(empty_arm_ndr64_be) },
+          0, NULL },
+        { "EmptyArm request: the non-empty arm of a union with an empty one",
+          "EmptyArm",
+          codertest_EmptyArm_req_coder,
+          sizeof(struct codertest_EmptyArm_req),
+          NULL, empty_arm_wide_yaml,
+          { BLOB(union_arm_wide_ndr32_le), BLOB(union_arm_wide_ndr32_be),
+            BLOB(union_arm_wide_ndr64_le), BLOB(union_arm_wide_ndr64_be) },
           0, NULL },
 };
 

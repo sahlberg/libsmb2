@@ -216,6 +216,10 @@ class Field:
     array_len: Optional[int] = None  # uint8_t name[N]: fixed-size array
 
 
+def is_empty_arm(f: Field) -> bool:
+    return f.type_name == ""
+
+
 @dataclass
 class EnumMember:
     name: str
@@ -491,7 +495,7 @@ class Parser:
         self.eat("LBRACE")
         fields: List[Field] = []
         while not self.peek("RBRACE"):
-            fields.append(self.parse_field())
+            fields.append(self.parse_field(union_arm=True))
         self.eat("RBRACE")
         name = self.eat("IDENT").value
         ptr_aliases: List[str] = []
@@ -582,10 +586,14 @@ class Parser:
             stars += 1
         return type_name, stars
 
-    def parse_field(self) -> Field:
+    def parse_field(self, union_arm: bool = False) -> Field:
         attrs: List[Attr] = []
         if self.peek("LBRACK"):
             attrs = self.parse_attr_list()
+        # [case(X)] ; : an empty union arm
+        if union_arm and attr_has(attrs, "case") and self.peek("SEMI"):
+            self.eat("SEMI")
+            return Field(attrs=attrs, type_name="", stars=0, name="")
         type_name, stars = self.parse_type_name()
         name = self.eat("IDENT").value
         array_len = None
@@ -1451,8 +1459,12 @@ def gen_struct_defs(env: TypeEnv) -> str:
             lines.append("};")
             lines.append("")
         elif t.kind == "union":
+            if all(is_empty_arm(f) for f in t.fields):
+                raise SystemExit(f"error: union {t.name} has only empty arms")
             lines.append(f"{env.c_union_name(t.name)} {{")
             for f in t.fields:
+                if is_empty_arm(f):
+                    continue
                 if f.array_len is not None:
                     raise SystemExit(f"error: fixed-size array {f.name} "
                                      f"as a union arm is not supported")
@@ -1972,7 +1984,8 @@ def union_arms_align(env: "TypeEnv", uname: str) -> Tuple[int, int]:
     alignment instead ([C706] 14.3.2).
     """
     t = env.types[uname]
-    return max_align(*[union_arm_align(env, f) for f in t.fields])
+    return max_align(*[union_arm_align(env, f) for f in t.fields
+                       if not is_empty_arm(f)])
 
 
 def union_align(env: "TypeEnv", uname: str) -> Tuple[int, int]:
@@ -2731,8 +2744,8 @@ def gen_union_coder(env: TypeEnv, t: TypeDef) -> List[str]:
         if case_n is None:
             continue
         lines.append(f"        case {case_n}:")
-        case_lines = gen_union_case_stmts(env, f, "u", "                ")
-        lines.extend(case_lines)
+        if not is_empty_arm(f):
+            lines.extend(gen_union_case_stmts(env, f, "u", "                "))
         lines.append("                break;")
     lines.append("        default:")
     lines.append("                /* NDR conformance pass: the discriminant is not read yet */")
