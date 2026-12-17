@@ -147,4 +147,5 @@ if(ENABLE_EXAMPLES)
 endif()
 
 enable_testing()
+add_subdirectory(oncrpc)
 add_subdirectory(tests)

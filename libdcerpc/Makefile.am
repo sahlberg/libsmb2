@@ -6,8 +6,8 @@ if ENABLE_EXAMPLES
 endif
 endif
 
-SUBDIRS = include srvsvc wkssvc winreg lsa samr dssetup netlogon epm . $(MAYBE_UTILS) tests $(MAYBE_EXAMPLES)
-DIST_SUBDIRS = include srvsvc wkssvc winreg lsa samr dssetup netlogon epm . utils examples tests
+SUBDIRS = include srvsvc wkssvc winreg lsa samr dssetup netlogon epm . oncrpc $(MAYBE_UTILS) tests $(MAYBE_EXAMPLES)
+DIST_SUBDIRS = include srvsvc wkssvc winreg lsa samr dssetup netlogon epm . oncrpc utils examples tests
 ACLOCAL_AMFLAGS = -I m4
 
 AM_CFLAGS = $(WARN_CFLAGS)
