@@ -498,6 +498,61 @@ static const char ref_string_yaml[] =
         "    After: 287454020\n";
 
 /*
+ * ListNodes reply: [out,ref] LIST_NODE **List, a list of Value 0x11 and
+ * Value 0x22; and an empty list.
+ *
+ * NDR: the outer [ref] pointer is not on the wire. The referent id of
+ * List, the first node, whose Next is deferred after it, then the second
+ * node with a NULL Next. NDR64: a node is 16 bytes, Value padded to 8.
+ * XDR: optional-data, a boolean before each node.
+ */
+static const uint8_t list_nodes_ndr32_le[] = {
+        0x55, 0x70, 0x74, 0x72, 0x11, 0x00, 0x00, 0x00,
+        0x55, 0x70, 0x74, 0x72, 0x22, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t list_nodes_ndr32_be[] = {
+        0x72, 0x74, 0x70, 0x55, 0x00, 0x00, 0x00, 0x11,
+        0x72, 0x74, 0x70, 0x55, 0x00, 0x00, 0x00, 0x22,
+        0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t list_nodes_ndr64_le[] = {
+        0x55, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x55,
+        0x11, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x55, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x55,
+        0x22, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t list_nodes_ndr64_be[] = {
+        0x55, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x55,
+        0x00, 0x00, 0x00, 0x11, 0x00, 0x00, 0x00, 0x00,
+        0x55, 0x70, 0x74, 0x72, 0x72, 0x74, 0x70, 0x55,
+        0x00, 0x00, 0x00, 0x22, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t list_nodes_xdr[] = {
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x11,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x22,
+        0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t list_empty_ndr32[] = {
+        0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t list_empty_ndr64[] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+static struct codertest_ListNodes_req list_nodes_req;
+
+static const char list_nodes_yaml[] =
+        "ListNodes: Response\n"
+        "  List: \n"
+        "    Value: 17\n"
+        "    Next: \n"
+        "      Value: 34\n";
+static const char list_empty_yaml[] =
+        "ListNodes: Response\n";
+
+/*
  * NoParams: no parameters and a void return, so the request and the
  * reply have an empty stub. A one-byte array gives the empty blob a
  * non-NULL pointer.
@@ -627,6 +682,24 @@ static const struct test_case test_cases[] = {
           { BLOB(ref_string_ndr32_le), BLOB(ref_string_ndr32_be),
             BLOB(ref_string_ndr64_le), BLOB(ref_string_ndr64_be),
             BLOB(ref_string_xdr) },
+          0, NULL },
+        { "ListNodes reply: a linked list",
+          "ListNodes",
+          codertest_ListNodes_rep_coder,
+          sizeof(struct codertest_ListNodes_rep),
+          &list_nodes_req, list_nodes_yaml,
+          { BLOB(list_nodes_ndr32_le), BLOB(list_nodes_ndr32_be),
+            BLOB(list_nodes_ndr64_le), BLOB(list_nodes_ndr64_be),
+            BLOB(list_nodes_xdr) },
+          0, NULL },
+        { "ListNodes reply: an empty linked list",
+          "ListNodes",
+          codertest_ListNodes_rep_coder,
+          sizeof(struct codertest_ListNodes_rep),
+          &list_nodes_req, list_empty_yaml,
+          { BLOB(list_empty_ndr32), BLOB(list_empty_ndr32),
+            BLOB(list_empty_ndr64), BLOB(list_empty_ndr64),
+            BLOB(list_empty_ndr32) },
           0, NULL },
         { "NoParams request: no parameters",
           "NoParams",

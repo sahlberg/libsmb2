@@ -1324,9 +1324,10 @@ def nullable_param(env: TypeEnv, p: Param) -> Optional[str]:
     """
     Pointee type name for a [unique] parameter that is a real, nullable C
     pointer: a pointer to a structure, a typedef'd pointer to an integer
-    (PREGISTRY_SERVER_NAME), or [out] RPC_SID **. NULL encodes a NULL referent and decode
-    allocates the pointee. Other [unique] pointers to integers and enums
-    (ResumeHandle) are values that are always sent.
+    (PREGISTRY_SERVER_NAME), or [out] RPC_SID ** or STRUCT **. NULL encodes
+    a NULL referent and decode allocates the pointee. Other [unique]
+    pointers to integers and enums (ResumeHandle) are values that are
+    always sent.
     """
     if attr_arg(p.attrs, "size_is") is not None:
         return None
@@ -1334,6 +1335,12 @@ def nullable_param(env: TypeEnv, p: Param) -> Optional[str]:
     # SamrLookupDomainInSamServer's DomainId; NULL when the server sends
     # no SID
     if (p.stars == 2 and p.type_name == "RPC_SID" and
+            not attr_has(p.attrs, "unique")):
+        return p.type_name
+    # STRUCT **: likewise a [ref] pointer to a unique structure pointer,
+    # e.g. a linked list that can be empty
+    if (p.stars == 2 and p.type_name in env.types and
+            env.types[p.type_name].kind == "struct" and
             not attr_has(p.attrs, "unique")):
         return p.type_name
     if not attr_has(p.attrs, "unique") and not attr_has(p.attrs, "ptr"):

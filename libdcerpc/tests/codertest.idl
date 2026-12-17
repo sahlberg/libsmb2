@@ -97,6 +97,15 @@ typedef struct {
 } REF_STRING;
 
 /*
+ * A linked list: the [unique] Next pointer of a structure points to
+ * another of the same type.
+ */
+typedef struct LIST_NODE {
+	uint32_t Value;
+	[unique] struct LIST_NODE *Next;
+} LIST_NODE;
+
+/*
  * A fixed-size byte array: 1-aligned, so Data follows Before at offset 1,
  * and After is padded to offset 12.
  */
@@ -169,5 +178,11 @@ typedef struct {
 	[opnum(0x09)]
 	WERROR RefString(
 		[in,ref] REF_STRING *Ref
+	);
+
+	/* A [ref] pointer to a unique list pointer: the list can be empty */
+	[opnum(0x0a)]
+	void ListNodes(
+		[out,ref] LIST_NODE **List
 	);
 }
