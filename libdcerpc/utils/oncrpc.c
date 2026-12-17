@@ -40,7 +40,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #include <dcerpc/dcerpc.h>
 
 #include "oncrpc_coder.h"
-#include "pmap3_coder.h"
+#include "pmap_coder.h"
 
 #define RPC_VERSION     2
 #define RPC_PORT        "111"
