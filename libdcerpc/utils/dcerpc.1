@@ -5,6 +5,7 @@ dcerpc \- send DCE/RPC requests written in YAML to an SMB2 server
 .SH SYNOPSIS
 .B dcerpc
 .RB [ \-j | \-\-json ]
+.RB [ \-x | \-\-hex ]
 .RB [ \-c | \-\-coder
 .IR file.so ]
 .I smb2-url
@@ -63,6 +64,14 @@ parameters and the return value as
 .BR \-j ", " \-\-json
 Print the replies as JSON instead of YAML.
 The requests are always YAML.
+.TP
+.BR \-x ", " \-\-hex
+Also print the NDR of each request once it is encoded, and of each
+reply before it is decoded, as
+.B od \-A x \-t x1z
+prints them.
+This is the stub data only, without the PDU header, the fragmentation
+and the auth trailer, and a sealed reply is shown unsealed.
 .TP
 .BR \-c ", " \-\-coder " \fIfile.so\fR"
 Load an additional interface from a coder that the libdcerpc IDL

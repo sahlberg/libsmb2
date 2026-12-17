@@ -45,6 +45,7 @@ struct dcerpc_service *service;
 
 /* Response encoding: YAML (default) or JSON via -j/--json */
 enum dcerpc_encoding output_encoding = ENCODING_YAML;
+int show_hex;
 
 int idx;
 int num_ops;
@@ -67,8 +68,10 @@ struct rpc_cb_data {
 int usage(int status)
 {
         fprintf(stderr, "Usage:\n"
-                "dcerpc [-j|--json] [-c|--coder <file.so>] <smb2-url> [request.yaml]\n\n"
+                "dcerpc [-j|--json] [-x|--hex] [-c|--coder <file.so>] <smb2-url> [request.yaml]\n\n"
                 "  -j, --json          Encode responses as JSON instead of YAML\n"
+                "  -x, --hex           Also show the NDR of each request and\n"
+                "                      response, as od -A x -t x1z does\n"
                 "  -c, --coder <file>  Load an IDL-generated coder shared object\n"
                 "                      (e.g. axpy_coder.so). The service name is\n"
                 "                      the file name without \"_coder.so\" and the\n"
@@ -452,6 +455,31 @@ load_installed_coder(const char *name)
         return find_service(name);
 }
 
+/* The NDR stub of a request or a response, as od -A x -t x1z prints it */
+static void stub_cb(struct dcerpc_context *dce, int reply,
+                    const uint8_t *buf, size_t len, void *private_data)
+{
+        size_t i, j;
+
+        printf("NDR %s:\n", reply ? "response" : "request");
+        for (i = 0; i < len; i += 16) {
+                printf("%06zx", i);
+                for (j = i; j < i + 16; j++) {
+                        if (j < len) {
+                                printf(" %02x", buf[j]);
+                        } else {
+                                printf("   ");
+                        }
+                }
+                printf("  >");
+                for (j = i; j < i + 16 && j < len; j++) {
+                        putchar(buf[j] >= 0x20 && buf[j] < 0x7f ? buf[j] : '.');
+                }
+                printf("<\n");
+        }
+        printf("%06zx\n\n", len);
+}
+
 void do_request(struct dcerpc_context *dce);
 
 void si_cb(struct dcerpc_context *dce, int status,
@@ -642,6 +670,9 @@ int main(int argc, char *argv[])
                 if (!strcmp(argv[argi], "-j") || !strcmp(argv[argi], "--json")) {
                         output_encoding = ENCODING_JSON;
                         argi++;
+                } else if (!strcmp(argv[argi], "-x") || !strcmp(argv[argi], "--hex")) {
+                        show_hex = 1;
+                        argi++;
                 } else if (!strcmp(argv[argi], "-c") || !strcmp(argv[argi], "--coder")) {
                         if (argi + 1 >= argc) {
                                 fprintf(stderr, "%s requires a filename\n", argv[argi]);
@@ -787,6 +818,9 @@ int main(int argc, char *argv[])
 		printf("Failed to create dce context. %s\n",
                        smb2_get_error(smb2));
 		exit(10);
+        }
+        if (show_hex) {
+                dcerpc_set_stub_cb(dce, stub_cb, NULL);
         }
 
         service = find_service(url->path);
