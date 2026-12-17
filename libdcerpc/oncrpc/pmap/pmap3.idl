@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: BSD-2-Clause */
+
+/*
+ * Portmapper version 3 ([RFC 1833] rpcbind). The pmap* IDLs share the
+ * uuid and differ only in their version.
+ */
+
+[
+  uuid(546d64c7-6cfe-4db7-8c89-d77706a55e55),
+  version(3.0),
+  program(100000),
+  helpstring("Portmapper"),
+  endpoint("ncacn_np:[\\pipe\\pmap3]"),
+  pointer_default(unique)
+]
+interface pmap3
+{
+
+	[opnum(0)]
+	void NULL(void);
+}
