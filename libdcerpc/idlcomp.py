@@ -596,6 +596,12 @@ class Parser:
             self.eat("SEMI")
             return Field(attrs=attrs, type_name="", stars=0, name="")
         type_name, stars = self.parse_type_name()
+        # [switch_is(x)] UNION ; : an unnamed union, its arms are members
+        # of the structure
+        if (not union_arm and attr_arg(attrs, "switch_is") is not None and
+                not stars and self.peek("SEMI")):
+            self.eat("SEMI")
+            return Field(attrs=attrs, type_name=type_name, stars=0, name="")
         name = self.eat("IDENT").value
         array_len = None
         if self.peek("LBRACK"):
@@ -1473,6 +1479,13 @@ def gen_struct_defs(env: TypeEnv) -> str:
         if t.kind == "struct":
             lines.append(f"{env.c_struct_name(t.name)} {{")
             for f in t.fields:
+                if f.name == "":
+                    lines.append("        union {")
+                    for a in unnamed_union_arms(env, t, f):
+                        ctype = gen_union_field_ctype(env, a)
+                        lines.append(f"                {ctype} {a.name};")
+                    lines.append("        };")
+                    continue
                 ctype = gen_c_type_for_field(env, f)
                 dim = f"[{f.array_len}]" if f.array_len is not None else ""
                 lines.append(f"        {ctype} {f.name}{dim};")
@@ -1493,6 +1506,24 @@ def gen_struct_defs(env: TypeEnv) -> str:
             lines.append("};")
             lines.append("")
     return "\n".join(lines)
+
+
+def unnamed_union_arms(env: TypeEnv, t: TypeDef, f: Field) -> List[Field]:
+    """The non-empty arms of an unnamed union field of struct t."""
+    u = env.types.get(f.type_name)
+    if u is None or u.kind != "union":
+        raise SystemExit(f"error: {t.name}: unnamed field of type "
+                         f"{f.type_name} is not a union")
+    arms = [a for a in u.fields if not is_empty_arm(a)]
+    names = [x.name for x in t.fields]
+    for a in arms:
+        if a.name in names:
+            raise SystemExit(f"error: {t.name}: union arm {a.name} of "
+                             f"{f.type_name} has the name of a field")
+        if a.array_len is not None:
+            raise SystemExit(f"error: fixed-size array {a.name} "
+                             f"as a union arm is not supported")
+    return arms
 
 
 def param_directions(p: Param) -> Tuple[bool, bool]:
@@ -2227,9 +2258,16 @@ def gen_field_coder_stmts(
         ut = tname
         ufn = union_coder_fn(env, ut)
         pad = " " * (len(ufn) + 5)
+        # an unnamed union: no key in YAML/JSON, its arms in the structure
+        cname = f'"{disp}"'
+        member = f"&{var}->{f.name}"
+        if f.name == "":
+            cname = "NULL"
+            arm = next(a for a in env.types[ut].fields if not is_empty_arm(a))
+            member = f"(void *)&{var}->{arm.name}"
         lines.append(
-            f'{indent}if ({ufn}("{disp}", dce, pdu, iov,\n'
-            f"{indent}{pad}&{var}->{switch_is}, &{var}->{f.name},\n"
+            f'{indent}if ({ufn}({cname}, dce, pdu, iov,\n'
+            f"{indent}{pad}&{var}->{switch_is}, {member},\n"
             f"{indent}{pad}{env.coder_name(ut)}{union_coder_args(env, ut)})) {{\n"
             f"{indent}        return -1;\n"
             f"{indent}}}"

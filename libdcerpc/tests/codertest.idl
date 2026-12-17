@@ -78,6 +78,22 @@ typedef [switch_type(ARM_LEVEL)] union {
 } EMPTY_ARM_UNION;
 
 /*
+ * An unnamed union: its arm is a member of the structure, in C
+ * (Arm->Wide) and in YAML/JSON; the NDR and XDR are those of a named one.
+ */
+typedef struct {
+	ARM_LEVEL Level;
+	[switch_is(Level)] EMPTY_ARM_UNION;
+	uint16_t After;
+} UNNAMED_ARM;
+
+typedef struct {
+	ARM_LEVEL Level;
+	[switch_is(Level)] EMPTY_ARM_UNION Union;
+	uint16_t After;
+} NAMED_ARM;
+
+/*
  * A [unique] pointer embedded in a structure: in NDR a referent id, and
  * the value deferred after After; in XDR optional-data, a boolean and
  * the value in place.
@@ -184,5 +200,15 @@ typedef struct {
 	[opnum(0x0a)]
 	void ListNodes(
 		[out,ref] LIST_NODE **List
+	);
+
+	[opnum(0x0b)]
+	WERROR UnnamedArm(
+		[in,ref] UNNAMED_ARM *Arm
+	);
+
+	[opnum(0x0c)]
+	WERROR NamedArm(
+		[in,ref] NAMED_ARM *Arm
 	);
 }

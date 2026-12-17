@@ -351,6 +351,86 @@ static const char empty_arm_wide_yaml[] =
         "  After: 13124\n";
 
 /*
+ * UnnamedArm and NamedArm: ARM_LEVEL Level; EMPTY_ARM_UNION, unnamed or
+ * as Union; uint16 After. Level = ArmWide, Big = 0x0102030405060708 or
+ * Level = ArmSmall (empty), After = 0x3344. The same NDR and XDR for
+ * both: an embedded union codes its discriminant after Level, then the
+ * arm as in EmptyArm. NDR64 pads the structure to 8.
+ */
+static const uint8_t embedded_arm_ndr32_le[] = {
+        0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
+        0x44, 0x33,
+};
+static const uint8_t embedded_arm_ndr32_be[] = {
+        0x00, 0x02, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x33, 0x44,
+};
+static const uint8_t embedded_arm_ndr64_le[] = {
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x08, 0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01,
+        0x44, 0x33, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t embedded_arm_ndr64_be[] = {
+        0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08,
+        0x33, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t embedded_arm_xdr[] = {
+        0x00, 0x00, 0x00, 0x02, 0x01, 0x02, 0x03, 0x04,
+        0x05, 0x06, 0x07, 0x08, 0x00, 0x00, 0x33, 0x44,
+};
+static const uint8_t embedded_empty_ndr32_le[] = {
+        0x01, 0x00, 0x01, 0x00, 0x44, 0x33,
+};
+static const uint8_t embedded_empty_ndr32_be[] = {
+        0x00, 0x01, 0x00, 0x01, 0x33, 0x44,
+};
+static const uint8_t embedded_empty_ndr64_le[] = {
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x44, 0x33, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t embedded_empty_ndr64_be[] = {
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x33, 0x44, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+static const uint8_t embedded_empty_xdr[] = {
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x33, 0x44,
+};
+
+static const char unnamed_arm_yaml[] =
+        "UnnamedArm: Request\n"
+        "  Arm: \n"
+        "    Level: ArmWide\n"
+        "    Wide: \n"
+        "      Big: 72623859790382856\n"
+        "    After: 13124\n";
+static const char unnamed_empty_yaml[] =
+        "UnnamedArm: Request\n"
+        "  Arm: \n"
+        "    Level: ArmSmall\n"
+        "    After: 13124\n";
+static const char named_arm_yaml[] =
+        "NamedArm: Request\n"
+        "  Arm: \n"
+        "    Level: ArmWide\n"
+        "    Union:\n"
+        "      Wide: \n"
+        "        Big: 72623859790382856\n"
+        "    After: 13124\n";
+static const char named_empty_yaml[] =
+        "NamedArm: Request\n"
+        "  Arm: \n"
+        "    Level: ArmSmall\n"
+        "    Union:\n"
+        "    After: 13124\n";
+
+/*
  * OptionalValue: OPTIONAL_VALUE { [unique] uint32 *Value; uint32 After; }
  * Value = 0x11223344, After = 0x55667788; and Value NULL.
  *
@@ -700,6 +780,42 @@ static const struct test_case test_cases[] = {
           { BLOB(list_empty_ndr32), BLOB(list_empty_ndr32),
             BLOB(list_empty_ndr64), BLOB(list_empty_ndr64),
             BLOB(list_empty_ndr32) },
+          0, NULL },
+        { "UnnamedArm request: an unnamed union",
+          "UnnamedArm",
+          codertest_UnnamedArm_req_coder,
+          sizeof(struct codertest_UnnamedArm_req),
+          NULL, unnamed_arm_yaml,
+          { BLOB(embedded_arm_ndr32_le), BLOB(embedded_arm_ndr32_be),
+            BLOB(embedded_arm_ndr64_le), BLOB(embedded_arm_ndr64_be),
+            BLOB(embedded_arm_xdr) },
+          0, NULL },
+        { "UnnamedArm request: an unnamed union, empty arm",
+          "UnnamedArm",
+          codertest_UnnamedArm_req_coder,
+          sizeof(struct codertest_UnnamedArm_req),
+          NULL, unnamed_empty_yaml,
+          { BLOB(embedded_empty_ndr32_le), BLOB(embedded_empty_ndr32_be),
+            BLOB(embedded_empty_ndr64_le), BLOB(embedded_empty_ndr64_be),
+            BLOB(embedded_empty_xdr) },
+          0, NULL },
+        { "NamedArm request: an embedded union",
+          "NamedArm",
+          codertest_NamedArm_req_coder,
+          sizeof(struct codertest_NamedArm_req),
+          NULL, named_arm_yaml,
+          { BLOB(embedded_arm_ndr32_le), BLOB(embedded_arm_ndr32_be),
+            BLOB(embedded_arm_ndr64_le), BLOB(embedded_arm_ndr64_be),
+            BLOB(embedded_arm_xdr) },
+          0, NULL },
+        { "NamedArm request: an embedded union, empty arm",
+          "NamedArm",
+          codertest_NamedArm_req_coder,
+          sizeof(struct codertest_NamedArm_req),
+          NULL, named_empty_yaml,
+          { BLOB(embedded_empty_ndr32_le), BLOB(embedded_empty_ndr32_be),
+            BLOB(embedded_empty_ndr64_le), BLOB(embedded_empty_ndr64_be),
+            BLOB(embedded_empty_xdr) },
           0, NULL },
         { "NoParams request: no parameters",
           "NoParams",

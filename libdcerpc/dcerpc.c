@@ -7303,6 +7303,11 @@ json_union_coder(char *name, struct dcerpc_context *ctx,
 {
         int ret;
 
+        /* An unnamed union: its arm is a member of the object */
+        if (name == NULL) {
+                dcerpc_set_switch_is(pdu, *switch_is);
+                return coder(name, ctx, pdu, iov, ptr);
+        }
         if (pdu->direction == DCERPC_DECODE) {
                 if (json_expect_key(pdu, iov, name) < 0) {
                         return -1;
@@ -8038,6 +8043,11 @@ yaml_union_coder(char *name, struct dcerpc_context *ctx,
 {
         int ret;
 
+        /* An unnamed union: its arm is a member of the structure */
+        if (name == NULL) {
+                dcerpc_set_switch_is(pdu, *switch_is);
+                return coder(name, ctx, pdu, iov, ptr);
+        }
         if (pdu->direction == DCERPC_DECODE) {
                 if (strcmp(pdu->yaml_key,  name)) {
                         printf("Wrong YAML key encountered for union. Expected %s but got %s\n",
