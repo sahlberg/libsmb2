@@ -459,6 +459,21 @@ smb2_pdu_bytes_left(struct smb2_context *smb2)
         return elem;
 }
 
+/*
+ * An unsolicited oplock or lease break notification (MS-SMB2 2.2.23) carries
+ * MessageId 0xFFFFFFFFFFFFFFFF and belongs to no session, so servers send it
+ * neither signed nor encrypted (Samba and Windows both do). It must still be
+ * accepted on a signed or encrypted session, or the first break closes the
+ * connection.
+ */
+static int
+smb2_is_break_notification(const struct smb2_header *hdr)
+{
+        return hdr->command == SMB2_OPLOCK_BREAK &&
+                hdr->message_id == 0xffffffffffffffffULL &&
+                (hdr->flags & SMB2_FLAGS_SERVER_TO_REDIR);
+}
+
 typedef ssize_t (*read_func)(struct smb2_context *smb2,
                              const struct iovec *iov, int iovcnt);
 
@@ -690,13 +705,6 @@ read_more_data:
                         smb2->recv_state = SMB2_RECV_TRFM;
                         goto read_more_data;
                 }
-                /* once sealing keys exist, refuse any PDU that did not arrive inside a transform */
-                if (!smb2_is_server(smb2) && smb2->seal &&
-                    smb2->enc_keys_ready && smb2->enc == NULL) {
-                        smb2_set_error(smb2, "Unencrypted PDU received on an "
-                                       "encrypted session");
-                        return -1;
-                }
                 /* a server encrypts its responses once the client encrypts */
                 if (smb2_is_server(smb2) && smb2->enc != NULL) {
                         smb2->seal = 1;
@@ -705,6 +713,15 @@ read_more_data:
                                        &smb2->hdr) != 0) {
                         smb2_set_error(smb2, "Failed to decode smb2 "
                                        "header: %s", smb2_get_error(smb2));
+                        return -1;
+                }
+                /* once sealing keys exist, refuse any PDU that did not arrive inside a transform,
+                 * except a break notification, which a server never encrypts */
+                if (!smb2_is_server(smb2) && smb2->seal &&
+                    smb2->enc_keys_ready && smb2->enc == NULL &&
+                    !smb2_is_break_notification(&smb2->hdr)) {
+                        smb2_set_error(smb2, "Unencrypted PDU received on an "
+                                       "encrypted session");
                         return -1;
                 }
                 /* if serving, and this is an smb1 negotiate, just short-circuit and flush
@@ -1209,6 +1226,10 @@ read_more_data:
             /* a server that no longer has the session has no key to sign
              * this with: the status is passed on (Samba does the same) */
             !(!smb2_is_server(smb2) && smb2->hdr.status == SMB2_STATUS_USER_SESSION_DELETED) &&
+            /* a break notification has no session, so there is no key to sign it with; one that does
+             * carry a signature is still verified */
+            !(!smb2_is_server(smb2) && smb2_is_break_notification(&smb2->hdr) &&
+              !(smb2->hdr.flags & SMB2_FLAGS_SIGNED)) &&
             !smb2->enc) {
                 struct smb2_iovec *header = &smb2->in.iov[smb2->header_iov];
                 uint8_t signature[16] _U_;
