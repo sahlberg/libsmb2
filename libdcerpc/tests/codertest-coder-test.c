@@ -305,6 +305,19 @@ static const char empty_arm_wide_yaml[] =
         "      Big: 72623859790382856\n"
         "  After: 13124\n";
 
+/*
+ * NoParams: no parameters and a void return, so the request and the
+ * reply have an empty stub. A one-byte array gives the empty blob a
+ * non-NULL pointer.
+ */
+static const uint8_t no_params_ndr[1];
+static struct codertest_NoParams_req no_params_req;
+
+static const char no_params_req_yaml[] =
+        "NoParams: Request\n";
+static const char no_params_rep_yaml[] =
+        "NoParams: Response\n";
+
 static const struct test_case test_cases[] = {
         { "EmbeddedTail request: NDR64 trailing padding of an embedded structure",
           "EmbeddedTail",
@@ -377,6 +390,22 @@ static const struct test_case test_cases[] = {
           NULL, empty_arm_wide_yaml,
           { BLOB(union_arm_wide_ndr32_le), BLOB(union_arm_wide_ndr32_be),
             BLOB(union_arm_wide_ndr64_le), BLOB(union_arm_wide_ndr64_be) },
+          0, NULL },
+        { "NoParams request: no parameters",
+          "NoParams",
+          codertest_NoParams_req_coder,
+          sizeof(struct codertest_NoParams_req),
+          NULL, no_params_req_yaml,
+          { { no_params_ndr, 0 }, { no_params_ndr, 0 },
+            { no_params_ndr, 0 }, { no_params_ndr, 0 } },
+          0, NULL },
+        { "NoParams reply: no parameters and no return value",
+          "NoParams",
+          codertest_NoParams_rep_coder,
+          sizeof(struct codertest_NoParams_rep),
+          &no_params_req, no_params_rep_yaml,
+          { { no_params_ndr, 0 }, { no_params_ndr, 0 },
+            { no_params_ndr, 0 }, { no_params_ndr, 0 } },
           0, NULL },
 };
 

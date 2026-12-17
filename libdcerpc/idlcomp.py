@@ -617,6 +617,10 @@ class Parser:
         name = self.eat("IDENT").value
         self.eat("LPAREN")
         params: List[Param] = []
+        # fn(void): no parameters, as fn()
+        if (self.peek("IDENT", "void") and
+                self.toks[self.i + 1].kind == "RPAREN"):
+            self.eat("IDENT")
         if not self.peek("RPAREN"):
             while True:
                 params.append(self.parse_param())
@@ -1493,6 +1497,8 @@ def gen_req_rep_structs(env: TypeEnv) -> str:
             if not inn:
                 continue
             lines.append(f"        {c_param_field_type(env, p)} {p.name};")
+        if not any(param_directions(p)[0] for p in fn.params):
+            lines.append("        uint8_t unused; /* C has no empty structs */")
         lines.append("};")
         lines.append("")
         # response
@@ -1504,6 +1510,8 @@ def gen_req_rep_structs(env: TypeEnv) -> str:
             lines.append(f"        {c_param_field_type(env, p)} {p.name};")
         if fn.ret_type in STATUS_TYPES:
             lines.append("        uint32_t status;")
+        elif not any(param_directions(p)[1] for p in fn.params):
+            lines.append("        uint8_t unused; /* C has no empty structs */")
         lines.append("};")
         lines.append("")
     return "\n".join(lines)
@@ -3123,11 +3131,14 @@ def gen_function_coders(env: TypeEnv) -> str:
             f"                void *ptr)"
         )
         lines.append("{")
-        lines.append(f"        struct {env.prefix}_{fn.name}_req *req = ptr;")
         in_params = [p for p in fn.params if param_directions(p)[0]]
+        if in_params:
+            lines.append(f"        struct {env.prefix}_{fn.name}_req *req = ptr;")
         lines.extend(byte_array_wire_decls(env, in_params))
         lines.append("")
         lines.append("        (void)name;")
+        if not in_params:
+            lines.append("        (void)ptr;")
         for p in in_params:
             lines.extend(gen_param_coder(env, p, "req", fn=fn))
         lines.extend(byte_array_wire_checks(env, in_params, "req"))
@@ -3145,7 +3156,10 @@ def gen_function_coders(env: TypeEnv) -> str:
             f"                void *ptr)"
         )
         lines.append("{")
-        lines.append(f"        struct {env.prefix}_{fn.name}_rep *rep = ptr;")
+        out_params = [p for p in fn.params if param_directions(p)[1]]
+        has_rep = out_params or fn.ret_type in STATUS_TYPES
+        if has_rep:
+            lines.append(f"        struct {env.prefix}_{fn.name}_rep *rep = ptr;")
         needs_req = any(
             param_directions(p)[1] and attr_arg(p.attrs, "switch_is") and
             switch_source(fn, p, "rep").startswith("req->")
@@ -3156,10 +3170,11 @@ def gen_function_coders(env: TypeEnv) -> str:
         if needs_req:
             lines.append("        /* the request holds an [in] value the reply depends on */")
             lines.append(f"        struct {env.prefix}_{fn.name}_req *req = dcerpc_get_request(pdu);")
-        out_params = [p for p in fn.params if param_directions(p)[1]]
         lines.extend(byte_array_wire_decls(env, out_params))
         lines.append("")
         lines.append("        (void)name;")
+        if not has_rep:
+            lines.append("        (void)ptr;")
         if needs_req:
             lines.append("        if (req == NULL) {")
             lines.append("                return -1;")

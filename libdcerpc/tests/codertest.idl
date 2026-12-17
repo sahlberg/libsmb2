@@ -130,4 +130,8 @@ typedef struct {
 		[in,switch_is(Level)] EMPTY_ARM_UNION *Union,
 		[in] uint16_t After
 	);
+
+	/* No parameters and no return value: empty request and reply */
+	[opnum(0x06)]
+	void NoParams(void);
 }
