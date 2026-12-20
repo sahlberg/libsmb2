@@ -272,6 +272,22 @@ static int wait_for_reply(struct smb2_context *smb2,
 {
         int rc;
 
+        /* With no connection, and none being made, no reply can come:
+         * fail now rather than at the end of the timeout. A connect,
+         * whose socket is not there yet, waits as before, and so does
+         * a disconnect, which shares its cb_data. */
+        if (!SMB2_VALID_SOCKET(smb2->fd) &&
+            smb2->connecting_fds_count == 0 &&
+            cb_data != &smb2->connect_cb_data) {
+                /* A call whose requests already completed, as when
+                 * smb2_queue_pdu() could not encrypt them, keeps its
+                 * result and its error. */
+                if (!cb_data->is_finished) {
+                        smb2_set_error(smb2, "Not connected to a server");
+                }
+                sync_abort_pdus(smb2);
+                return cb_data->is_finished ? 0 : -1;
+        }
         rc = wait_for_reply_inner(smb2, cb_data);
         if (rc == 1) {
                 sync_abort_pdus(smb2);
