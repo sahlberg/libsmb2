@@ -124,6 +124,11 @@ static int wait_for_reply(struct smb2_context *smb2,
 		}
                 if (smb2->timeout) {
                         smb2_timeout_pdus(smb2);
+                        /* The timeout may have completed our call, and
+                         * closed the connection with it. */
+                        if (cb_data->is_finished) {
+                                break;
+                        }
                 }
 		if (!SMB2_VALID_SOCKET(smb2->fd) && ((time(NULL) - t) > (smb2->timeout)))
 		{
