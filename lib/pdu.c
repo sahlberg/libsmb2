@@ -1332,5 +1332,28 @@ void smb2_timeout_pdus(struct smb2_context *smb2)
                 }
                 pdu = next;
         }
+
+        /*
+         * The pdu whose reply is being received is on neither list. When
+         * that reply stopped arriving, fail the pdu and close the
+         * connection: the rest of the reply may still come, and the
+         * stream cannot be read from the middle of it.
+         */
+        pdu = smb2->pdu;
+        if (!smb2_is_server(smb2) && pdu && pdu->timeout &&
+            pdu->timeout < t && smb2->last_read + smb2->timeout < t) {
+                smb2->pdu = NULL;
+                smb2_close_context(smb2);
+                smb2_free_iovector(smb2, &smb2->in);
+                smb2_set_nterror(smb2, SMB2_STATUS_IO_TIMEOUT,
+                                 "%s", nterror_to_str(SMB2_STATUS_IO_TIMEOUT));
+                if (pdu->cb) {
+                        pdu->cb(smb2, SMB2_STATUS_IO_TIMEOUT,
+                                NULL, pdu->cb_data);
+                }
+                if (!pdu->caller_frees_pdu) {
+                        smb2_free_pdu(smb2, pdu);
+                }
+        }
 }
 

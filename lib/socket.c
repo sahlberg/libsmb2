@@ -78,6 +78,10 @@
 #include <sys/_iovec.h>
 #endif
 
+#ifdef HAVE_TIME_H
+#include <time.h>
+#endif
+
 #ifdef HAVE_UNISTD_H
 #include <unistd.h>
 #endif
@@ -577,6 +581,9 @@ read_more_data:
                 smb2_set_error(smb2, "Read from socket failed, "
                                "errno:%d. Closing socket.", err);
                 return -1;
+        }
+        if (count > 0) {
+                smb2->last_read = time(NULL);
         }
         if (count == 0) {
                 /* remote side has closed the socket. */
