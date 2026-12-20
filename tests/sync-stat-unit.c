@@ -7,6 +7,7 @@
 #define smb2_fstat_async capture_fstat
 #define smb2_statvfs_async capture_statvfs
 #define smb2_timeout_pdus unexpected_timeout
+#define smb2_free_iovector unit_free_iovector
 #define poll fail_poll
 #include "../lib/sync.c"
 
@@ -23,6 +24,13 @@ int fail_poll(struct pollfd *fds _U_, nfds_t n _U_, int timeout _U_)
 void unexpected_timeout(struct smb2_context *smb2 _U_)
 {
         abort();
+}
+
+/* Not exported by libsmb2: smb2->in is empty when a wait fails here. */
+void unit_free_iovector(struct smb2_context *smb2 _U_,
+                        struct smb2_io_vectors *v)
+{
+        assert(v->niov == 0);
 }
 
 static int capture(void *result, smb2_command_cb cb, void *data)
