@@ -102,8 +102,113 @@ static void sync_free_pending_pdu(struct smb2_context *smb2,
         smb2_free_pdu(smb2, pdu);
 }
 
-static int wait_for_reply(struct smb2_context *smb2,
-                          struct sync_cb_data *cb_data)
+/*
+ * Complete every queued PDU with SMB2_STATUS_SHUTDOWN, as
+ * smb2_destroy_context() does, once the wait of a sync call has failed.
+ * Their callbacks must run now, while the data they reach still belongs
+ * to the call that is failing: left queued, they would run later, from
+ * smb2_destroy_context() or from a later call, on data that call has
+ * freed or replaced. A PDU its caller frees (caller_frees_pdu) is left
+ * to it. The error of the failure that led here is kept.
+ *
+ * The connection is closed first, whatever is queued. A reply that could
+ * not be parsed leaves the stream at a point where nothing tells where
+ * the next reply starts, whether or not part of it is in smb2->in, and
+ * the requests completed here may still be answered, with nobody left
+ * to read the reply. The callbacks then run on a context with no
+ * connection, as from smb2_destroy_context(), and what they queue is
+ * completed in turn. A callback that queues for ever is cut short: past
+ * SYNC_ABORT_CALLBACKS callbacks, what is left is freed without them.
+ */
+#define SYNC_ABORT_CALLBACKS 1024
+
+static void sync_abort_pdus(struct smb2_context *smb2)
+{
+        char *error = strdup(smb2_get_error(smb2));
+        int nterror = smb2->nterror;
+        int calls = 0;
+
+        if (SMB2_VALID_SOCKET(smb2->fd)) {
+                smb2_close_context(smb2);
+        }
+        /* A callback may queue more PDUs: go on until none is left. */
+        while (smb2->outqueue || smb2->pdu || smb2->next_pdu ||
+               smb2->waitqueue) {
+                while (smb2->outqueue) {
+                        struct smb2_pdu *pdu = smb2->outqueue;
+                        struct smb2_pdu *p;
+
+                        smb2->outqueue = pdu->next;
+                        for (p = pdu; p; p = p->next_compound) {
+                                if (p->cb &&
+                                    calls++ < SYNC_ABORT_CALLBACKS) {
+                                        p->cb(smb2, SMB2_STATUS_SHUTDOWN,
+                                              NULL, p->cb_data);
+                                }
+                        }
+                        if (!pdu->caller_frees_pdu) {
+                                smb2_free_pdu(smb2, pdu);
+                        }
+                }
+                if (smb2->pdu) {
+                        struct smb2_pdu *pdu = smb2->pdu;
+
+                        smb2->pdu = NULL;
+                        /* Completed with the wait queue below. */
+                        if (pdu_on_list(smb2->waitqueue, pdu)) {
+                                continue;
+                        }
+                        if (pdu->cb &&
+                            calls++ < SYNC_ABORT_CALLBACKS) {
+                                pdu->cb(smb2, SMB2_STATUS_SHUTDOWN, NULL,
+                                        pdu->cb_data);
+                        }
+                        if (!pdu->caller_frees_pdu) {
+                                smb2_free_pdu(smb2, pdu);
+                        }
+                }
+                if (smb2->next_pdu) {
+                        struct smb2_pdu *pdu = smb2->next_pdu;
+
+                        smb2->next_pdu = NULL;
+                        if (pdu_on_list(smb2->waitqueue, pdu)) {
+                                continue;
+                        }
+                        if (pdu->cb &&
+                            calls++ < SYNC_ABORT_CALLBACKS) {
+                                pdu->cb(smb2, SMB2_STATUS_SHUTDOWN, NULL,
+                                        pdu->cb_data);
+                        }
+                        if (!pdu->caller_frees_pdu) {
+                                smb2_free_pdu(smb2, pdu);
+                        }
+                }
+                while (smb2->waitqueue) {
+                        struct smb2_pdu *pdu = smb2->waitqueue;
+
+                        smb2->waitqueue = pdu->next;
+                        if (pdu->cb &&
+                            calls++ < SYNC_ABORT_CALLBACKS) {
+                                pdu->cb(smb2, SMB2_STATUS_SHUTDOWN, NULL,
+                                        pdu->cb_data);
+                        }
+                        if (!pdu->caller_frees_pdu) {
+                                smb2_free_pdu(smb2, pdu);
+                        }
+                }
+        }
+        /* A reply half read belonged to one of them. */
+        smb2_free_iovector(smb2, &smb2->in);
+        smb2->in.num_done = 0;
+        if (error) {
+                smb2_set_error(smb2, "%s", error);
+                free(error);
+        }
+        smb2->nterror = nterror;
+}
+
+static int wait_for_reply_inner(struct smb2_context *smb2,
+                                struct sync_cb_data *cb_data)
 {
         time_t t = time(NULL);
 
@@ -139,21 +244,43 @@ static int wait_for_reply(struct smb2_context *smb2,
                         continue;
                 }
 		if (smb2_service(smb2, pfd.revents) < 0) {
-                        /*
-                         * Our reply was processed before the error: the
-                         * call completed, so return its result. The
-                         * connection error shows up on the next call.
-                         */
-                        if (cb_data->is_finished) {
-                                break;
-                        }
 			smb2_set_error(smb2, "smb2_service failed with : "
                                         "%s\n", smb2_get_error(smb2));
+                        /*
+                         * Our reply was processed before the error: the
+                         * call completed, so it returns its result, but
+                         * the stream is out of step all the same.
+                         */
+                        if (cb_data->is_finished) {
+                                return 1;
+                        }
                         return -1;
 		}
 	}
 
         return 0;
+}
+
+/*
+ * Wait for the reply of a sync call. When the wait fails, nothing that is
+ * still queued is left to complete later: see sync_abort_pdus(). So it
+ * is too when the connection fails after the reply of the call was
+ * processed: the call returns its result, and the next one fails at once.
+ */
+static int wait_for_reply(struct smb2_context *smb2,
+                          struct sync_cb_data *cb_data)
+{
+        int rc;
+
+        rc = wait_for_reply_inner(smb2, cb_data);
+        if (rc == 1) {
+                sync_abort_pdus(smb2);
+                return 0;
+        }
+        if (rc < 0) {
+                sync_abort_pdus(smb2);
+        }
+        return rc;
 }
 
 static void sync_connect_cb(struct smb2_context *smb2, int status,
@@ -192,6 +319,9 @@ int smb2_connect_share(struct smb2_context *smb2,
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -220,6 +350,9 @@ int smb2_disconnect_share(struct smb2_context *smb2)
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -410,6 +543,9 @@ int smb2_fsync(struct smb2_context *smb2, struct smb2fh *fh)
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -458,6 +594,9 @@ int smb2_pread(struct smb2_context *smb2, struct smb2fh *fh,
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -489,6 +628,9 @@ int smb2_pwrite(struct smb2_context *smb2, struct smb2fh *fh,
 
         rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -520,6 +662,9 @@ int smb2_read(struct smb2_context *smb2, struct smb2fh *fh,
 
         rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -551,6 +696,9 @@ int smb2_write(struct smb2_context *smb2, struct smb2fh *fh,
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -581,6 +729,9 @@ int smb2_unlink(struct smb2_context *smb2, const char *path)
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -611,6 +762,9 @@ int smb2_rmdir(struct smb2_context *smb2, const char *path)
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -641,6 +795,9 @@ int smb2_mkdir(struct smb2_context *smb2, const char *path)
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -747,6 +904,9 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -778,6 +938,9 @@ int smb2_symlink(struct smb2_context *smb2, const char *target,
 
         rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
         }
@@ -809,6 +972,9 @@ int smb2_link(struct smb2_context *smb2, const char *oldpath,
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -878,6 +1044,9 @@ int smb2_truncate(struct smb2_context *smb2, const char *path,
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -909,6 +1078,9 @@ int smb2_ftruncate(struct smb2_context *smb2, struct smb2fh *fh,
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -972,6 +1144,9 @@ int smb2_readlink(struct smb2_context *smb2, const char *path,
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -1162,6 +1337,9 @@ int smb2_echo(struct smb2_context *smb2)
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        goto out;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return rc;
 	}
@@ -1214,6 +1392,10 @@ struct smb2_file_notify_change_information *smb2_notify_change(struct smb2_conte
 	}
 
 	if (wait_for_reply(smb2, cb_data) < 0) {
+                if (cb_data->is_finished) {
+                        free(cb_data);
+                        return NULL;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return NULL;
         }
@@ -1270,6 +1452,10 @@ smb2_share_enum_sync(struct smb2_context *smb2,
 
 	rc = wait_for_reply(smb2, cb_data);
         if (rc < 0) {
+                if (cb_data->is_finished) {
+                        free(cb_data);
+                        return NULL;
+                }
                 cb_data->status = SMB2_STATUS_CANCELLED;
                 return NULL;
 	}
