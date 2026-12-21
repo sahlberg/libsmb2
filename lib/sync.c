@@ -184,6 +184,7 @@ int smb2_connect_share(struct smb2_context *smb2,
         int rc = 0;
 
         cb_data = &smb2->connect_cb_data;
+        memset(cb_data, 0, sizeof(*cb_data));
 	rc = smb2_connect_share_async(smb2, server, share, user, sync_connect_cb, cb_data);
         if (rc < 0) {
                 goto out;
@@ -210,6 +211,7 @@ int smb2_disconnect_share(struct smb2_context *smb2)
         int rc = 0;
 
         cb_data = &smb2->connect_cb_data;
+        memset(cb_data, 0, sizeof(*cb_data));
 
 	rc = smb2_disconnect_share_async(smb2, sync_connect_cb, cb_data);
         if (rc < 0) {
