@@ -886,7 +886,7 @@ connect_winreg(const char *url_str)
 
         g_connect_done = 0;
         g_connect_status = 0;
-        if (dcerpc_connect_context_async(g_dce, "winreg", &winreg_interface,
+        if (dcerpc_connect_context_async(g_dce, winreg_PIPE_NAME, &winreg_interface,
                                          connect_cb, NULL) != 0) {
                 fprintf(stderr, "winreg connect failed: %s\n",
                         smb2_get_error(g_smb2));

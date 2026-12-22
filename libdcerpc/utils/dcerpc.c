@@ -90,6 +90,8 @@ int usage(int status)
                 "seal.\n"
                 "Without either the client is anonymous. NTLM is not "
                 "supported.\n"
+                "The service name is that of the interface, e.g. srvsvc, "
+                "lsa or epm.\n"
                 "Request file is YAML (or stdin if omitted). Multiple requests\n"
                 "in one file are separated by a line consisting of only ---.\n");
         exit(status);
@@ -441,6 +443,22 @@ find_service(const char *name)
                 if (!strcmp(s->name, name)) {
                         return s;
                 }
+        }
+        return NULL;
+}
+
+/*
+ * Services have the name of their interface, since a pipe can have several,
+ * as lsarpc has lsa and dssetup. The names of these pipes are accepted too.
+ */
+static struct dcerpc_service *
+find_service_alias(const char *name)
+{
+        if (!strcmp(name, "lsarpc")) {
+                return find_service("lsa");
+        }
+        if (!strcmp(name, "epmapper")) {
+                return find_service("epm");
         }
         return NULL;
 }
@@ -1029,6 +1047,9 @@ int main(int argc, char *argv[])
         service = find_service(service_name);
         if (service == NULL) {
                 service = load_installed_coder(service_name);
+        }
+        if (service == NULL) {
+                service = find_service_alias(service_name);
         }
         if (service == NULL) {
                 printf("Could not find a service with the name %s\n", service_name);

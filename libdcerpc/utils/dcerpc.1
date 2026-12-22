@@ -118,8 +118,11 @@ Workstation service.
 .B winreg
 Remote registry.
 .TP
+.B lsa
+Local Security Authority (SID and name lookups, policy information),
+reached through the
 .B lsarpc
-Local Security Authority (SID and name lookups, policy information).
+pipe.
 .TP
 .B samr
 Security Account Manager (domains, users and their groups and aliases).
@@ -133,8 +136,19 @@ pipe.
 .B netlogon
 Netlogon (secure channel setup).
 .TP
+.B epm
+Endpoint mapper, reached through the
 .B epmapper
-Endpoint mapper.
+pipe.
+.PP
+These are the names of the interfaces, since a pipe can have more than one.
+.B lsarpc
+is accepted as an alias of
+.BR lsa ,
+and
+.B epmapper
+of
+.BR epm .
 .PP
 Services loaded with
 .B \-c
@@ -355,7 +369,7 @@ EOF
 The
 .I libdcerpc/dcerpc\-examples
 directory of the libsmb2 source has example requests for the srvsvc,
-wkssvc, winreg, lsarpc, samr, dssetup, netlogon and epmapper procedures.
+wkssvc, winreg, lsa, samr, dssetup, netlogon and epm procedures.
 The files are named
 .IB interface \- procedure .yaml\fR,
 for example

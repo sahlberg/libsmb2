@@ -1033,14 +1033,16 @@ dcerpc_create_context(struct smb2_context *smb2)
         ctx->packed_drep[0] |= DCERPC_DR_LITTLE_ENDIAN;
 
         dcerpc_register_coder("srvsvc", &srvsvc_interface, srvsvc_procs);
-        dcerpc_register_coder("lsarpc", &lsa_interface, lsa_procs);
+        dcerpc_register_service("lsa", lsa_PIPE_NAME, &lsa_interface,
+                                lsa_procs);
         dcerpc_register_coder("wkssvc", &wkssvc_interface, wkssvc_procs);
         dcerpc_register_coder("samr", &samr_interface, samr_procs);
-        dcerpc_register_service("dssetup", "lsarpc", &dssetup_interface,
-                                dssetup_procs);
+        dcerpc_register_service("dssetup", dssetup_PIPE_NAME,
+                                &dssetup_interface, dssetup_procs);
         dcerpc_register_coder("netlogon", &netlogon_interface, netlogon_procs);
         dcerpc_register_coder("winreg", &winreg_interface, winreg_procs);
-        dcerpc_register_coder("epmapper", &epm_interface, epm_procs);
+        dcerpc_register_service("epm", epm_PIPE_NAME, &epm_interface,
+                                epm_procs);
 
         return ctx;
 }

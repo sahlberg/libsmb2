@@ -219,6 +219,8 @@ extern struct dcerpc_service *dcerpc_services;
 
 /*
  * Register a service so it can be looked up by name in dcerpc_services.
+ * name is that of the interface, e.g. "lsa", and not of its pipe, since
+ * several interfaces can be on one pipe.
  * Returns 0 on success, -EEXIST if name is already registered or
  * -ENOMEM.
  */
@@ -227,7 +229,8 @@ int dcerpc_register_coder(const char *name,
                           struct dcerpc_procedure *procs);
 /*
  * Like dcerpc_register_coder() for a service that is not reached through
- * a pipe of its own name, e.g. dssetup through lsarpc. pipe may be NULL.
+ * a pipe of its own name, e.g. lsa and dssetup, which are both on the pipe
+ * lsarpc. pipe may be NULL.
  */
 int dcerpc_register_service(const char *name, const char *pipe,
                             p_syntax_id_t *interface,

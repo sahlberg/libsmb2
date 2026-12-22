@@ -132,7 +132,7 @@ will be available.
 
 DCE/RPC interfaces
 ==================
-On Linux, libdcerpc (srvsvc, lsarpc, samr, dssetup, netlogon, winreg, wkssvc,
+On Linux, libdcerpc (srvsvc, lsa, samr, dssetup, netlogon, winreg, wkssvc,
 epm) is built from the libdcerpc/ subdirectory together with libsmb2 by default.
 Disable with ./configure --disable-libdcerpc or cmake -DENABLE_LIBDCERPC=OFF.
 

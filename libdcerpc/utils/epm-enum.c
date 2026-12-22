@@ -14,7 +14,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 /*
  * Dump every endpoint registered with the DCE/RPC endpoint mapper.
  *
- * Connects to IPC$/epmapper over SMB2, then calls ept_Lookup with
+ * Connects to the epm interface over SMB2, then calls ept_Lookup with
  * RPC_C_EP_ALL_ELTS.
  *
  * Usage:
@@ -59,7 +59,7 @@ static const struct known_if known_ifs[] = {
         { "srvsvc",
           { 0x4b324fc8, 0x1670, 0x01d3,
             { 0x12, 0x78, 0x5a, 0x47, 0xbf, 0x6e, 0xe1, 0x88 } }, 3, 0 },
-        { "lsarpc",
+        { "lsa",
           { 0x12345778, 0x1234, 0xabcd,
             { 0xef, 0x00, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab } }, 0, 0 },
         { "wkssvc",
@@ -68,7 +68,7 @@ static const struct known_if known_ifs[] = {
         { "winreg",
           { 0x338cd001, 0x2244, 0x31f1,
             { 0xaa, 0xaa, 0x90, 0x00, 0x38, 0x00, 0x10, 0x03 } }, 1, 0 },
-        { "epmapper",
+        { "epm",
           { 0xe1af8308, 0x5d1f, 0x11c9,
             { 0x91, 0xa4, 0x08, 0x00, 0x2b, 0x14, 0xa0, 0xfa } }, 3, 0 },
         { "samr",
@@ -107,7 +107,7 @@ static int usage(void)
                 "Usage:\n"
                 "  epm-enum <smb2-url>\n\n"
                 "URL format: smb://[<domain>;][<username>@]<host>[:<port>]/\n\n"
-                "Connects to IPC$/epmapper and lists every registered endpoint\n"
+                "Connects to the epm interface and lists every registered endpoint\n"
                 "(ept_Lookup RPC_C_EP_ALL_ELTS).\n");
         exit(1);
 }
@@ -416,7 +416,7 @@ bind_cb(struct dcerpc_context *dce, int status,
         (void)cb_data;
 
         if (status != SMB2_STATUS_SUCCESS) {
-                fprintf(stderr, "Failed to bind epmapper: %s\n",
+                fprintf(stderr, "Failed to bind epm: %s\n",
                         dcerpc_get_error(dce));
                 is_finished = 1;
                 return;
@@ -479,9 +479,9 @@ main(int argc, char *argv[])
                 return 1;
         }
 
-        if (dcerpc_connect_context_async(dce, "epmapper", &epm_interface,
+        if (dcerpc_connect_context_async(dce, epm_PIPE_NAME, &epm_interface,
                                          bind_cb, NULL) != 0) {
-                fprintf(stderr, "Failed to open epmapper: %s\n",
+                fprintf(stderr, "Failed to connect to epm: %s\n",
                         dcerpc_get_error(dce));
                 dcerpc_destroy_context(dce);
                 smb2_disconnect_share(smb2);

@@ -1,6 +1,6 @@
 libdcerpc is a DCE/RPC library. Its transports are named pipes, with
 libsmb2, and for clients also TCP. It implements NDR32/NDR64 as well as YAML and JSON coders for
-the srvsvc, lsarpc, samr, dssetup, netlogon, winreg, wkssvc and epm
+the srvsvc, lsa, samr, dssetup, netlogon, winreg, wkssvc and epm
 interfaces.
 
 libdcerpc is distributed under the 2-Clause BSD licence. See COPYING.

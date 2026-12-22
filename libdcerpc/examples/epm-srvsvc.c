@@ -15,7 +15,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
  * Query the DCE/RPC endpoint mapper for all endpoints registered for
  * the Server Service (srvsvc).
  *
- * Connects to IPC$/epmapper over SMB2, then calls ept_Lookup with
+ * Connects to the epm interface over SMB2, then calls ept_Lookup with
  * RPC_C_EP_MATCH_BY_IF for the srvsvc interface UUID.
  *
  * Usage:
@@ -54,7 +54,7 @@ static int usage(void)
                 "Usage:\n"
                 "  epm-srvsvc <smb2-url>\n\n"
                 "URL format: smb://[<domain>;][<username>@]<host>[:<port>]/\n\n"
-                "Connects to IPC$/epmapper on the host and lists all endpoints\n"
+                "Connects to the epm interface on the host and lists all endpoints\n"
                 "registered for the srvsvc interface\n"
                 "(4b324fc8-1670-01d3-1278-5a47bf6ee188 v3.0).\n");
         exit(1);
@@ -256,7 +256,7 @@ bind_cb(struct dcerpc_context *dce, int status,
         (void)cb_data;
 
         if (status != SMB2_STATUS_SUCCESS) {
-                fprintf(stderr, "Failed to bind epmapper: %s\n",
+                fprintf(stderr, "Failed to bind epm: %s\n",
                         dcerpc_get_error(dce));
                 is_finished = 1;
                 return;
@@ -325,9 +325,9 @@ main(int argc, char *argv[])
                 return 1;
         }
 
-        if (dcerpc_connect_context_async(dce, "epmapper", &epm_interface,
+        if (dcerpc_connect_context_async(dce, epm_PIPE_NAME, &epm_interface,
                                          bind_cb, NULL) != 0) {
-                fprintf(stderr, "Failed to open epmapper: %s\n",
+                fprintf(stderr, "Failed to connect to epm: %s\n",
                         dcerpc_get_error(dce));
                 dcerpc_destroy_context(dce);
                 smb2_disconnect_share(smb2);

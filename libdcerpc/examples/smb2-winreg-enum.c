@@ -747,7 +747,7 @@ main(int argc, char *argv[])
                 exit(10);
         }
 
-        if (dcerpc_connect_context_async(g_dce, "winreg", &winreg_interface,
+        if (dcerpc_connect_context_async(g_dce, winreg_PIPE_NAME, &winreg_interface,
                                          co_cb, NULL) != 0) {
                 fprintf(stderr, "Failed to connect dce context. %s\n",
                         smb2_get_error(smb2));

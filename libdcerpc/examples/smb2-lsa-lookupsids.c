@@ -261,7 +261,7 @@ int main(int argc, char *argv[])
 		exit(10);
         }
 
-        if (dcerpc_connect_context_async(dce, "lsarpc", &lsa_interface,
+        if (dcerpc_connect_context_async(dce, lsa_PIPE_NAME, &lsa_interface,
                        co_cb, url) != 0) {
 		printf("Failed to connect dce context. %s\n",
                        smb2_get_error(smb2));
