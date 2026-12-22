@@ -3215,7 +3215,7 @@ smb2_truncate_async(struct smb2_context *smb2, const char *path,
         cr_req.file_attributes = 0;
         cr_req.share_access = SMB2_FILE_SHARE_READ | SMB2_FILE_SHARE_WRITE;
         cr_req.create_disposition = SMB2_FILE_OPEN;
-        cr_req.create_options = 0;
+        cr_req.create_options = SMB2_FILE_NON_DIRECTORY_FILE;
         cr_req.name = path;
 
         pdu = smb2_cmd_create_async(smb2, &cr_req, trunc_cb_1, trunc_data);
