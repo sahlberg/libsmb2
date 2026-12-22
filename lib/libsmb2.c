@@ -4467,18 +4467,21 @@ disconnect_cb_1(struct smb2_context *smb2, int status,
                 smb2_set_nterror(smb2, status, "%s", nterror_to_str(status));
                 dc_data->cb(smb2, -ENOMEM, NULL, dc_data->cb_data);
                 free(dc_data);
+                smb2_close_context(smb2);
                 return;
         }
         pdu = smb2_cmd_logoff_async(smb2, disconnect_cb_2, dc_data);
         if (pdu == NULL) {
                 dc_data->cb(smb2, -ENOMEM, NULL, dc_data->cb_data);
                 free(dc_data);
+                smb2_close_context(smb2);
                 return;
         }
         smb2_queue_pdu(smb2, pdu);
         if (smb2->queue_rejected) {
                 dc_data->cb(smb2, -EIO, NULL, dc_data->cb_data);
                 free(dc_data);
+                smb2_close_context(smb2);
         }
 }
 
