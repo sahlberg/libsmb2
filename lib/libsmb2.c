@@ -5378,6 +5378,14 @@ smb2_echo_request_cb(struct smb2_server *server, struct smb2_context *smb2, void
                                 &err, SMB2_ECHO, SMB2_STATUS_NOT_IMPLEMENTED, NULL, cb_data);
         }
         if (pdu != NULL) {
+                if (smb2->hdr.session_id == 0) {
+                        /* sent outside the session: so is the reply */
+                        pdu->header.session_id = 0;
+                        pdu->never_sign = 1;
+                        if (smb2->enc == NULL) {
+                                pdu->seal = 0;
+                        }
+                }
                 smb2_set_pdu_message_id(smb2, pdu, smb2->message_id);
                 smb2_queue_pdu(smb2, pdu);
         }
@@ -5624,7 +5632,8 @@ smb2_general_client_request_cb(struct smb2_context *smb2, int status, void *comm
         }
 
         if (smb2->hdr.session_id != smb2->session_id &&
-            !(smb2->pdu->header.command == SMB2_SESSION_SETUP && smb2->hdr.session_id == 0)) {
+            !(smb2->pdu->header.command == SMB2_SESSION_SETUP && smb2->hdr.session_id == 0) &&
+            !(smb2->pdu->header.command == SMB2_ECHO && smb2->hdr.session_id == 0)) {
                 /* a request for a retired session, or one that never was */
                 smb2_server_reply_session_deleted(smb2, cb_data);
         } else switch (smb2->pdu->header.command) {
