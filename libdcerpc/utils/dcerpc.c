@@ -1034,8 +1034,11 @@ int main(int argc, char *argv[])
 
                 dce = dcerpc_create_context(smb2);
                 if (dce == NULL) {
+                        const char *err = smb2_get_error(smb2);
+
                         printf("Failed to create dce context. %s\n",
-                               smb2_get_error(smb2));
+                               err[0] ? err :
+                               "libdcerpc was built without libsmb2");
                         exit(10);
                 }
                 service_name = url->path;

@@ -471,8 +471,10 @@ main(int argc, char *argv[])
 
         dce = dcerpc_create_context(smb2);
         if (dce == NULL) {
+                const char *err = smb2_get_error(smb2);
+
                 fprintf(stderr, "Failed to create dce context: %s\n",
-                        smb2_get_error(smb2));
+                        err[0] ? err : "libdcerpc was built without libsmb2");
                 smb2_disconnect_share(smb2);
                 smb2_destroy_url(url);
                 smb2_destroy_context(smb2);

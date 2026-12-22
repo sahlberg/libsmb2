@@ -879,8 +879,10 @@ connect_winreg(const char *url_str)
 
         g_dce = dcerpc_create_context(g_smb2);
         if (g_dce == NULL) {
+                const char *err = smb2_get_error(g_smb2);
+
                 fprintf(stderr, "dcerpc_create_context failed: %s\n",
-                        smb2_get_error(g_smb2));
+                        err[0] ? err : "libdcerpc was built without libsmb2");
                 return -1;
         }
 
