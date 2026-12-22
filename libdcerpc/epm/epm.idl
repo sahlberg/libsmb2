@@ -63,11 +63,11 @@ typedef [v1_enum] enum {
 
 /* ept_lookup vers_option */
 typedef [v1_enum] enum {
-	RPC_C_VERS_ALL        = 0,
-	RPC_C_VERS_COMPATIBLE = 1,
-	RPC_C_VERS_EXACT      = 2,
-	RPC_C_VERS_MAJOR_ONLY = 3,
-	RPC_C_VERS_UPTO       = 4
+	RPC_C_VERS_ALL        = 1,
+	RPC_C_VERS_COMPATIBLE = 2,
+	RPC_C_VERS_EXACT      = 3,
+	RPC_C_VERS_MAJOR_ONLY = 4,
+	RPC_C_VERS_UPTO       = 5
 } VERS_OPTION;
 
 typedef struct {
