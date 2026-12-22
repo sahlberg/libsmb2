@@ -117,16 +117,12 @@ static void sync_free_pending_pdu(struct smb2_context *smb2,
  * the requests completed here may still be answered, with nobody left
  * to read the reply. The callbacks then run on a context with no
  * connection, as from smb2_destroy_context(), and what they queue is
- * completed in turn. A callback that queues for ever is cut short: past
- * SYNC_ABORT_CALLBACKS callbacks, what is left is freed without them.
+ * completed in turn.
  */
-#define SYNC_ABORT_CALLBACKS 1024
-
 static void sync_abort_pdus(struct smb2_context *smb2)
 {
         char *error = strdup(smb2_get_error(smb2));
         int nterror = smb2->nterror;
-        int calls = 0;
 
         if (SMB2_VALID_SOCKET(smb2->fd)) {
                 smb2_close_context(smb2);
@@ -140,8 +136,7 @@ static void sync_abort_pdus(struct smb2_context *smb2)
 
                         smb2->outqueue = pdu->next;
                         for (p = pdu; p; p = p->next_compound) {
-                                if (p->cb &&
-                                    calls++ < SYNC_ABORT_CALLBACKS) {
+                                if (p->cb) {
                                         p->cb(smb2, SMB2_STATUS_SHUTDOWN,
                                               NULL, p->cb_data);
                                 }
@@ -158,8 +153,7 @@ static void sync_abort_pdus(struct smb2_context *smb2)
                         if (pdu_on_list(smb2->waitqueue, pdu)) {
                                 continue;
                         }
-                        if (pdu->cb &&
-                            calls++ < SYNC_ABORT_CALLBACKS) {
+                        if (pdu->cb) {
                                 pdu->cb(smb2, SMB2_STATUS_SHUTDOWN, NULL,
                                         pdu->cb_data);
                         }
@@ -174,8 +168,7 @@ static void sync_abort_pdus(struct smb2_context *smb2)
                         if (pdu_on_list(smb2->waitqueue, pdu)) {
                                 continue;
                         }
-                        if (pdu->cb &&
-                            calls++ < SYNC_ABORT_CALLBACKS) {
+                        if (pdu->cb) {
                                 pdu->cb(smb2, SMB2_STATUS_SHUTDOWN, NULL,
                                         pdu->cb_data);
                         }
@@ -187,8 +180,7 @@ static void sync_abort_pdus(struct smb2_context *smb2)
                         struct smb2_pdu *pdu = smb2->waitqueue;
 
                         smb2->waitqueue = pdu->next;
-                        if (pdu->cb &&
-                            calls++ < SYNC_ABORT_CALLBACKS) {
+                        if (pdu->cb) {
                                 pdu->cb(smb2, SMB2_STATUS_SHUTDOWN, NULL,
                                         pdu->cb_data);
                         }
@@ -199,7 +191,6 @@ static void sync_abort_pdus(struct smb2_context *smb2)
         }
         /* A reply half read belonged to one of them. */
         smb2_free_iovector(smb2, &smb2->in);
-        smb2->in.num_done = 0;
         if (error) {
                 smb2_set_error(smb2, "%s", error);
                 free(error);
