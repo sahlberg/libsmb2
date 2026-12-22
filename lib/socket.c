@@ -1715,7 +1715,8 @@ set_tcp_sockopt(t_socket sockfd, int optname, int value)
 }
 
 static int
-connect_async_ai(struct smb2_context *smb2, const struct addrinfo *ai, int *fd_out)
+connect_async_ai(struct smb2_context *smb2, const struct addrinfo *ai,
+                 t_socket *fd_out)
 {
         int family;
         t_socket fd;
@@ -1812,7 +1813,7 @@ connect_async_ai(struct smb2_context *smb2, const struct addrinfo *ai, int *fd_o
                 return -EIO;
         }
 
-        *fd_out = (int)fd;
+        *fd_out = fd;
         return 0;
 }
 
@@ -1822,7 +1823,7 @@ smb2_connect_async_next_addr(struct smb2_context *smb2, const struct addrinfo *b
         int err = -1;
         const struct addrinfo *ai;
         for (ai = base; ai != NULL; ai = ai->ai_next) {
-                int fd;
+                t_socket fd;
 #ifdef HAVE_LIBRDMACM
                 if (smb2->rdma) {
                         /* rdma_cm resolves and connects on its own
