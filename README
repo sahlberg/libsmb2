@@ -82,13 +82,17 @@ Arguments supported by libsmb2 are :
 		         clients that can not reach the KDC. The domain
 		         is the Kerberos realm and the password is required.
 		 ntlmssp : Only use NTLMSSP
+		 none: Anonymous (NULL) session. No user and no
+		       credentials are sent.
+ anonymous     : The same as sec=none.
  vers=<version> : Which SMB version to negotiate:
                   2: Negotiate any version of SMB2
                   3: Negotiate any version of SMB3
 		  2.02, 2.10, 3.00, 3.02, 3.1.1 : negotiate a specific version.
 		  Default is to negotiate any SMB2 or SMB3 version.
   seal          : Enable SMB3 encryption.
-  sign          : Require SMB2/3 signing.
+  sign          : Require SMB2/3 signing. An anonymous session can not be
+                  signed, so this can not be combined with sec=none.
   quic          : Use SMB over QUIC instead of TCP. Default port is 443.
                   Linux only, needs the quic kernel module and libquic.
                   The server certificate is not verified.
@@ -167,6 +171,20 @@ line with an empty DOMAIN is used when no other line for that user matches.
 By default, NTLM authentication will use the username for the current process.
 This can be overridden by specifying a different username in the SMB URL :
   smb://guest@server/share?sec=ntlmssp
+
+If there is no password for the user, an empty password is sent and the server
+decides: it can refuse the login, or map the user to its guest account.
+
+Anonymous sessions
+------------------
+An anonymous (or NULL) session is one where the client gives no user and no
+credentials. It is not the same as a guest session, where the client does give
+a user and the server maps it to guest. Libsmb2 only opens an anonymous session
+when asked to :
+  smb://server/share?sec=none
+  smb://server/share?anonymous
+or with smb2_set_authentication(smb2, SMB2_SEC_NONE). NTLM_USER_FILE is not
+used, and the server must allow anonymous access.
 
 KRB5 Authentication
 -------------------

@@ -1046,11 +1046,16 @@ session_setup_cb(struct smb2_context *smb2, int status,
          * A guest or anonymous session need not have a key to sign with, but
          * it can: a server may map a user that did authenticate to guest. So
          * what counts is whether the server signed this, the final reply.
-         * Samba does not set IS_NULL. NTLMSSP without a password is anonymous.
+         * IS_NULL is optional and Samba does not set it, but we know when we
+         * asked for an anonymous session.
          */
-        guest_or_anon = (rep->session_flags & (SMB2_SESSION_FLAG_IS_GUEST |
-                                               SMB2_SESSION_FLAG_IS_NULL)) ||
-                (smb2->sec == SMB2_SEC_NTLMSSP && smb2->password == NULL);
+        if (rep->session_flags & SMB2_SESSION_FLAG_IS_GUEST) {
+                smb2->is_guest = 1;
+        }
+        if (rep->session_flags & SMB2_SESSION_FLAG_IS_NULL) {
+                smb2->is_anonymous = 1;
+        }
+        guest_or_anon = smb2->is_guest || smb2->is_anonymous;
         if (guest_or_anon && !smb2->sign_requested &&
             !(smb2->hdr.flags & SMB2_FLAGS_SIGNED)) {
                 smb2->sign = 0;
@@ -1347,6 +1352,9 @@ negotiate_cb(struct smb2_context *smb2, int status,
          * mechanisms are supported if caller hasn't explicitly set security
          */
         spnego_mechs = 0;
+        if (smb2->is_anonymous) {
+                smb2->sec = SMB2_SEC_NTLMSSP;
+        }
         if (smb2->sec == SMB2_SEC_UNDEFINED &&
                         rep->security_buffer && rep->security_buffer_length) {
                 smb2_spnego_unwrap_gssapi(smb2, rep->security_buffer,
@@ -1553,6 +1561,16 @@ smb2_connect_share_async(struct smb2_context *smb2,
         if (user) {
                 smb2_set_user(smb2, user);
         }
+        smb2->is_guest = 0;
+        smb2->is_anonymous = smb2->anonymous_requested ||
+                (smb2->user && smb2->user[0] == '\0' &&
+                 (smb2->sec == SMB2_SEC_UNDEFINED ||
+                  smb2->sec == SMB2_SEC_NTLMSSP));
+        if (smb2->is_anonymous && smb2->sign_requested) {
+                smb2_set_error(smb2, "An anonymous session can not be signed. "
+                               "Connect without \"sign\", or as a user.");
+                return -EINVAL;
+        }
         c_data = calloc(1, sizeof(struct connect_data));
         if (c_data == NULL) {
                 smb2_set_error(smb2, "Failed to allocate connect_data");
@@ -1570,11 +1588,12 @@ smb2_connect_share_async(struct smb2_context *smb2,
                 smb2_set_error(smb2, "Failed to strdup(share)");
                 return -ENOMEM;
         }
-        if (smb2->user == NULL) {
+        if (smb2->user == NULL && !smb2->is_anonymous) {
+                free_c_data(smb2, c_data);
                 smb2_set_error(smb2, "smb2->user is NULL");
                 return -ENOMEM;
         }
-        c_data->user = strdup(smb2->user);
+        c_data->user = strdup(smb2->is_anonymous ? "" : smb2->user);
         if (c_data->user == NULL) {
                 free_c_data(smb2, c_data);
                 smb2_set_error(smb2, "Failed to strdup(user)");

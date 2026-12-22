@@ -193,6 +193,7 @@ smb2_parse_args(struct smb2_context *smb2, char *args)
                                                "argument: %s", args);
                                 return -1;
                         }
+                        smb2->anonymous_requested = 0;
                         if(!strcmp(value, "krb5")) {
                                 smb2->sec = SMB2_SEC_KRB5;
                         } else if(!strcmp(value, "krb5cc")) {
@@ -205,11 +206,15 @@ smb2_parse_args(struct smb2_context *smb2, char *args)
                                 smb2->use_cached_creds = 1;
                         } else if (!strcmp(value, "ntlmssp")) {
                                 smb2->sec = SMB2_SEC_NTLMSSP;
+                        } else if (!strcmp(value, "none")) {
+                                smb2_set_authentication(smb2, SMB2_SEC_NONE);
                         } else {
                                 smb2_set_error(smb2, "Unknown sec= argument: "
                                                "%s", value);
                                 return -1;
                         }
+                } else if (!strcmp(args, "anonymous")) {
+                        smb2_set_authentication(smb2, SMB2_SEC_NONE);
                 } else if (!strcmp(args, "vers")) {
                         if (!value) {
                                 smb2_set_error(smb2, "Missing value for "
@@ -1256,6 +1261,7 @@ void smb2_set_sign(struct smb2_context *smb2, int val)
 void smb2_set_authentication(struct smb2_context *smb2, int val)
 {
         smb2->sec = (enum smb2_sec)val;
+        smb2->anonymous_requested = smb2->sec == SMB2_SEC_NONE;
         if (smb2->sec == SMB2_SEC_IAKERB) {
                 /* Same password path as sec=iakerb in the URL. */
                 smb2->use_cached_creds = 1;

@@ -788,9 +788,14 @@ encode_ntlm_auth(struct smb2_context *smb2, time_t ti,
                 goto finished;
         }
 
-        if (auth_data->password == NULL) {
+        if (smb2->is_anonymous) {
                 anonymous = 1;
                 goto encode;
+        }
+        /* no password: it is for the server to say if an empty one will do */
+        if (auth_data->password == NULL &&
+            auth_data_set_password(auth_data, "") < 0) {
+                goto finished;
         }
         /*
          * Generate Concatenation of(NTProofStr, temp)

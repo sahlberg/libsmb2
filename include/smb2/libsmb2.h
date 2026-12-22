@@ -449,6 +449,7 @@ enum smb2_sec {
         SMB2_SEC_NTLMSSP,
         SMB2_SEC_KRB5,
         SMB2_SEC_IAKERB,
+        SMB2_SEC_NONE,
 };
 
 /*
@@ -463,12 +464,20 @@ enum smb2_sec {
  *     Kerberos realm. The password is required, as for sec=krb5cc.
  *     URL query: sec=iakerb
  *     smb2_set_authentication(SMB2_SEC_IAKERB) selects the same path.
+ * SMB2_SEC_NONE
+ *     An anonymous (NULL) session: no user and no credentials are sent, and
+ *     the user, the password and NTLM_USER_FILE are not used. It can not be
+ *     signed. An empty user name asks for the same, unless Kerberos was
+ *     selected.
+ *     URL query: sec=none or anonymous
  */
 void smb2_set_authentication(struct smb2_context *smb2, int val);
 
 /*
  * Set the username that we will try to authenticate as.
  * Default is to try to authenticate as the current user.
+ * With NTLMSSP and no password, an empty password is tried. Use
+ * SMB2_SEC_NONE for an anonymous session.
  */
 void smb2_set_user(struct smb2_context *smb2, const char *user);
 

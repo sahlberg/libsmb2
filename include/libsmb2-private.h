@@ -254,6 +254,13 @@ struct smb2_context {
          * URL): MS-SMB2's RequireMessageSigning. sign is what is in effect,
          * which also follows what the server requires. */
         uint8_t sign_requested:1;
+        /* client: the application asked for an anonymous session
+         * (SMB2_SEC_NONE). sec becomes NTLMSSP when we connect. */
+        uint8_t anonymous_requested:1;
+        /* What the session is: anonymous when the client gave no user and no
+         * credentials, guest when the server mapped the user to guest. */
+        uint8_t is_anonymous:1;
+        uint8_t is_guest:1;
         /* SMB3 encryption keys derived; sealed clients refuse plaintext from here on */
         uint8_t enc_keys_ready:1;
         /* server: the client's NEGOTIATE had an encryption context */
