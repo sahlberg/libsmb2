@@ -385,12 +385,11 @@ smb2_process_ioctl_fixed(struct smb2_context *smb2,
                 return -1;
         }
 
-        /* Return the amount of data that the output buffer will take up.
-         * Including any padding before the input and output buffer itself.
-         * note: input_count should be 0, but there are exceptions, see
-         * MS-SMB 3.3.5.15.8 (passthrough)
+        /* Everything up to the end of the output buffer. An input buffer
+         * the server echoes before the output is already inside
+         * IOV_OFFSET_IOCTL, and one after it is skipped as padding.
          */
-        return IOV_OFFSET_IOCTL + PAD_TO_64BIT(rep->input_count) + rep->output_count;
+        return IOV_OFFSET_IOCTL + rep->output_count;
 }
 
 int
