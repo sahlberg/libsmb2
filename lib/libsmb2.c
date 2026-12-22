@@ -3396,7 +3396,7 @@ smb2_new_name_async(struct smb2_context *smb2, const char *oldpath,
         cr_req.file_attributes = 0;
         cr_req.share_access = SMB2_FILE_SHARE_READ | SMB2_FILE_SHARE_WRITE | SMB2_FILE_SHARE_DELETE;
         cr_req.create_disposition = SMB2_FILE_OPEN;
-        cr_req.create_options = 0;
+        cr_req.create_options = SMB2_FILE_OPEN_REPARSE_POINT;
         cr_req.name = oldpath;
 
         pdu = smb2_cmd_create_async(smb2, &cr_req, new_name_cb_1, new_name_data);
