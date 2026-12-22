@@ -293,6 +293,44 @@ static const uint8_t map_req_ndr32_le[] = {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x04, 0x00, 0x00, 0x00,
 };
+/*
+ * A tower whose count of floors is wrong is shown in hex, and a floor
+ * with a version that such a floor does not have as its parts.
+ */
+static const uint8_t map_req_bad_tower_ndr32_le[] = {
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x4b, 0x00, 0x00, 0x00, 0x4b, 0x00, 0x00, 0x00,
+        0x06, 0x00, 0x13, 0x00, 0x0d, 0x81, 0xbb, 0x7a,
+        0x36, 0x44, 0x98, 0xf1, 0x35, 0xad, 0x32, 0x98,
+        0xf0, 0x38, 0x00, 0x10, 0x03, 0x02, 0x00, 0x02,
+        0x00, 0x00, 0x00, 0x13, 0x00, 0x0d, 0x04, 0x5d,
+        0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11, 0x9f, 0xe8,
+        0x08, 0x00, 0x2b, 0x10, 0x48, 0x60, 0x02, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x0b, 0x02,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x07, 0x02, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x09, 0x04, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00,
+};
+static const uint8_t map_req_odd_floor_ndr32_le[] = {
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x4b, 0x00, 0x00, 0x00, 0x4b, 0x00, 0x00, 0x00,
+        0x05, 0x00, 0x13, 0x00, 0x0d, 0x81, 0xbb, 0x7a,
+        0x36, 0x44, 0x98, 0xf1, 0x35, 0xad, 0x32, 0x98,
+        0xf0, 0x38, 0x00, 0x10, 0x03, 0x02, 0x00, 0x02,
+        0x00, 0x00, 0x00, 0x13, 0x00, 0x0d, 0x04, 0x5d,
+        0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11, 0x9f, 0xe8,
+        0x08, 0x00, 0x2b, 0x10, 0x48, 0x60, 0x02, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x0b, 0x02,
+        0x00, 0x01, 0x00, 0x01, 0x00, 0x07, 0x02, 0x00,
+        0x00, 0x00, 0x01, 0x00, 0x09, 0x04, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x04, 0x00, 0x00, 0x00,
+};
 static const uint8_t map_req_ndr32_be[] = {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01,
         0x00, 0x00, 0x00, 0x4b, 0x00, 0x00, 0x00, 0x4b,
@@ -364,23 +402,41 @@ static const char lookup_rep_ndr32_le_yaml[] =
         "  Entries:\n"
         "    - Object: 765294ba-60bc-48b8-92e9-89fd77769d91\n"
         "      Tower: \n"
-        "        TowerLength: 75\n"
-        "        TowerOctetString: 050013000d70fe5ad9d5a65942822e2c84da1ddb0d01000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000b020000000100070200c200010009040000000000\n"
+        "        NumFloors: 5\n"
+        "        Floors:\n"
+        "          - UUID d95afe70-a6d5-4259-822e-2c84da1ddb0d v1.0\n"
+        "          - NDR32\n"
+        "          - NCACN\n"
+        "          - TCP 49664\n"
+        "          - IP 0.0.0.0\n"
         "      Annotation: \n"
         "    - Object: 765294ba-60bc-48b8-92e9-89fd77769d91\n"
         "      Tower: \n"
-        "        TowerLength: 80\n"
-        "        TowerOctetString: 040013000d70fe5ad9d5a65942822e2c84da1ddb0d01000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000c02000000010010100057696e646f777353687574646f776e00\n"
+        "        NumFloors: 4\n"
+        "        Floors:\n"
+        "          - UUID d95afe70-a6d5-4259-822e-2c84da1ddb0d v1.0\n"
+        "          - NDR32\n"
+        "          - NCALRPC\n"
+        "          - LRPC WindowsShutdown\n"
         "      Annotation: \n"
         "    - Object: 765294ba-60bc-48b8-92e9-89fd77769d91\n"
         "      Tower: \n"
-        "        TowerLength: 106\n"
-        "        TowerOctetString: 050013000d70fe5ad9d5a65942822e2c84da1ddb0d01000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000b0200000001000f13005c504950455c496e697453687574646f776e0001001112005c5c57494e2d4f52393042464f4333384700\n"
+        "        NumFloors: 5\n"
+        "        Floors:\n"
+        "          - UUID d95afe70-a6d5-4259-822e-2c84da1ddb0d v1.0\n"
+        "          - NDR32\n"
+        "          - NCACN\n"
+        "          - PIPE \\PIPE\\InitShutdown\n"
+        "          - NETBIOS \\\\WIN-OR90BFOC38G\n"
         "      Annotation: \n"
         "    - Object: 765294ba-60bc-48b8-92e9-89fd77769d91\n"
         "      Tower: \n"
-        "        TowerLength: 79\n"
-        "        TowerOctetString: 040013000d70fe5ad9d5a65942822e2c84da1ddb0d01000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000c020000000100100f00574d73674b52706330343830383000\n"
+        "        NumFloors: 4\n"
+        "        Floors:\n"
+        "          - UUID d95afe70-a6d5-4259-822e-2c84da1ddb0d v1.0\n"
+        "          - NDR32\n"
+        "          - NCALRPC\n"
+        "          - LRPC WMsgKRpc048080\n"
         "      Annotation: \n"
         "  Status: 0\n";
 
@@ -393,23 +449,41 @@ static const char lookup_rep_ndr64_le_yaml[] =
         "  Entries:\n"
         "    - Object: 765294ba-60bc-48b8-92e9-89fd77769d91\n"
         "      Tower: \n"
-        "        TowerLength: 75\n"
-        "        TowerOctetString: 050013000d70fe5ad9d5a65942822e2c84da1ddb0d01000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000b020000000100070200c200010009040000000000\n"
+        "        NumFloors: 5\n"
+        "        Floors:\n"
+        "          - UUID d95afe70-a6d5-4259-822e-2c84da1ddb0d v1.0\n"
+        "          - NDR32\n"
+        "          - NCACN\n"
+        "          - TCP 49664\n"
+        "          - IP 0.0.0.0\n"
         "      Annotation: \n"
         "    - Object: 765294ba-60bc-48b8-92e9-89fd77769d91\n"
         "      Tower: \n"
-        "        TowerLength: 80\n"
-        "        TowerOctetString: 040013000d70fe5ad9d5a65942822e2c84da1ddb0d01000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000c02000000010010100057696e646f777353687574646f776e00\n"
+        "        NumFloors: 4\n"
+        "        Floors:\n"
+        "          - UUID d95afe70-a6d5-4259-822e-2c84da1ddb0d v1.0\n"
+        "          - NDR32\n"
+        "          - NCALRPC\n"
+        "          - LRPC WindowsShutdown\n"
         "      Annotation: \n"
         "    - Object: 765294ba-60bc-48b8-92e9-89fd77769d91\n"
         "      Tower: \n"
-        "        TowerLength: 106\n"
-        "        TowerOctetString: 050013000d70fe5ad9d5a65942822e2c84da1ddb0d01000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000b0200000001000f13005c504950455c496e697453687574646f776e0001001112005c5c57494e2d4f52393042464f4333384700\n"
+        "        NumFloors: 5\n"
+        "        Floors:\n"
+        "          - UUID d95afe70-a6d5-4259-822e-2c84da1ddb0d v1.0\n"
+        "          - NDR32\n"
+        "          - NCACN\n"
+        "          - PIPE \\PIPE\\InitShutdown\n"
+        "          - NETBIOS \\\\WIN-OR90BFOC38G\n"
         "      Annotation: \n"
         "    - Object: 765294ba-60bc-48b8-92e9-89fd77769d91\n"
         "      Tower: \n"
-        "        TowerLength: 79\n"
-        "        TowerOctetString: 040013000d70fe5ad9d5a65942822e2c84da1ddb0d01000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000c020000000100100f00574d73674b52706330343830383000\n"
+        "        NumFloors: 4\n"
+        "        Floors:\n"
+        "          - UUID d95afe70-a6d5-4259-822e-2c84da1ddb0d v1.0\n"
+        "          - NDR32\n"
+        "          - NCALRPC\n"
+        "          - LRPC WMsgKRpc048080\n"
         "      Annotation: \n"
         "  Status: 0\n";
 
@@ -430,15 +504,50 @@ static const char map_rep_yaml[] =
         "  NumTowers: 1\n"
         "  Towers:\n"
         "    - Towers: \n"
-        "        TowerLength: 75\n"
-        "        TowerOctetString: 050013000d81bb7a364498f135ad3298f03800100302000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000b020000000100070200c206010009040000000000\n"
+        "        NumFloors: 5\n"
+        "        Floors:\n"
+        "          - UUID 367abb81-9844-35f1-ad32-98f038001003 v2.0\n"
+        "          - NDR32\n"
+        "          - NCACN\n"
+        "          - TCP 49670\n"
+        "          - IP 0.0.0.0\n"
         "  Status: 0\n";
 
 static const char map_req_yaml[] =
         "Map: Request\n"
         "  MapTower: \n"
+        "    NumFloors: 5\n"
+        "    Floors:\n"
+        "      - UUID 367abb81-9844-35f1-ad32-98f038001003 v2.0\n"
+        "      - NDR32\n"
+        "      - NCACN\n"
+        "      - TCP 0\n"
+        "      - IP 0.0.0.0\n"
+        "  EntryHandle: \n"
+        "    ContextHandleAttributes: 0\n"
+        "    UUID: 00000000-0000-0000-0000-000000000000\n"
+        "  MaxTowers: 4\n";
+
+static const char map_req_bad_tower_yaml[] =
+        "Map: Request\n"
+        "  MapTower: \n"
         "    TowerLength: 75\n"
-        "    TowerOctetString: 050013000d81bb7a364498f135ad3298f03800100302000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000b0200000001000702000000010009040000000000\n"
+        "    TowerOctetString: 060013000d81bb7a364498f135ad3298f03800100302000200000013000d045d888aeb1cc9119fe808002b10486002000200000001000b0200000001000702000000010009040000000000\n"
+        "  EntryHandle: \n"
+        "    ContextHandleAttributes: 0\n"
+        "    UUID: 00000000-0000-0000-0000-000000000000\n"
+        "  MaxTowers: 4\n";
+
+static const char map_req_odd_floor_yaml[] =
+        "Map: Request\n"
+        "  MapTower: \n"
+        "    NumFloors: 5\n"
+        "    Floors:\n"
+        "      - UUID 367abb81-9844-35f1-ad32-98f038001003 v2.0\n"
+        "      - NDR32\n"
+        "      - 0x0b - 0100\n"
+        "      - TCP 0\n"
+        "      - IP 0.0.0.0\n"
         "  EntryHandle: \n"
         "    ContextHandleAttributes: 0\n"
         "    UUID: 00000000-0000-0000-0000-000000000000\n"
@@ -508,6 +617,22 @@ static const struct test_case test_cases[] = {
           { { map_req_ndr32_le, sizeof(map_req_ndr32_le) },
             { map_req_ndr32_be, sizeof(map_req_ndr32_be) },
             { map_req_ndr64_le, sizeof(map_req_ndr64_le) },
+            { NULL, 0 } },
+          0, NULL },
+        { "ept_map request, tower in hex", "Map",
+          epm_Map_req_coder, sizeof(struct epm_Map_req),
+          NULL, map_req_bad_tower_yaml,
+          { { map_req_bad_tower_ndr32_le, sizeof(map_req_bad_tower_ndr32_le) },
+            { NULL, 0 },
+            { NULL, 0 },
+            { NULL, 0 } },
+          0, NULL },
+        { "ept_map request, floor in hex", "Map",
+          epm_Map_req_coder, sizeof(struct epm_Map_req),
+          NULL, map_req_odd_floor_yaml,
+          { { map_req_odd_floor_ndr32_le, sizeof(map_req_odd_floor_ndr32_le) },
+            { NULL, 0 },
+            { NULL, 0 },
             { NULL, 0 } },
           0, NULL },
         { "ept_lookup_handle_free reply", "LookupHandleFree",
