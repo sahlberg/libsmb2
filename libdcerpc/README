@@ -85,5 +85,6 @@ Utilities
 =========
 dcerpc      : send DCE/RPC requests described as YAML or JSON
               (see dcerpc-examples/)
-epm-enum    : list the endpoints registered with the endpoint mapper
+epm-enum    : list the endpoints registered with the endpoint mapper, over
+              SMB2 (smb://host/) or TCP (tcp://host/)
 winreg-tui  : browse a remote registry (needs ncurses)

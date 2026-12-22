@@ -4,6 +4,9 @@ if HAVE_NCURSES
 bin_PROGRAMS += winreg-tui
 endif
 
+dcerpc_SOURCES = dcerpc.c tcp-url.c tcp-url.h
+epm_enum_SOURCES = epm-enum.c tcp-url.c tcp-url.h
+
 AM_CPPFLAGS = \
 	-I$(top_srcdir)/include \
 	-I$(top_builddir)/srvsvc \

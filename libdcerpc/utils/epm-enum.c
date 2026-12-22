@@ -14,12 +14,13 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 /*
  * Dump every endpoint registered with the DCE/RPC endpoint mapper.
  *
- * Connects to the epm interface over SMB2, then calls ept_Lookup with
+ * Connects to the epm interface over SMB2 or TCP, then calls ept_Lookup with
  * RPC_C_EP_ALL_ELTS.
  *
  * Usage:
- *   epm-enum <smb2-url>
+ *   epm-enum <url>
  *   epm-enum smb://[[domain;]user@]host/
+ *   epm-enum tcp://[[realm;]user@]host[:port]/[?sign|seal]
  */
 
 #ifndef _GNU_SOURCE
@@ -40,9 +41,12 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #include <dcerpc/dcerpc.h>
 #include <dcerpc/epm.h>
 
+#include "tcp-url.h"
+
 #define MAX_ENTS 64
 
 static int is_finished;
+static int failed;
 static int total_printed;
 static struct dcerpc_context_handle entry_handle;
 static int have_entry_handle;
@@ -105,8 +109,16 @@ static int usage(void)
 {
         fprintf(stderr,
                 "Usage:\n"
-                "  epm-enum <smb2-url>\n\n"
-                "URL format: smb://[<domain>;][<username>@]<host>[:<port>]/\n\n"
+                "  epm-enum <url>\n\n"
+                "URL format: smb://[<domain>;][<username>@]<host>[:<port>]/\n"
+                "or, for DCE/RPC over TCP: "
+                "tcp://[<realm>;][<username>@]<host>[:<port>]/\n"
+                "                          "
+                "[?sign|seal][&target=<spn>][&ndr32|ndr64][&timeout=<s>]\n"
+                "The default TCP port is 135. Over TCP the only "
+                "authentication is Kerberos,\n"
+                "with sign or seal. Without either the client is "
+                "anonymous.\n\n"
                 "Connects to the epm interface and lists every registered endpoint\n"
                 "(ept_Lookup RPC_C_EP_ALL_ELTS).\n");
         exit(1);
@@ -319,6 +331,7 @@ send_lookup(struct dcerpc_context *dce)
                               lookup_cb, NULL) != 0) {
                 fprintf(stderr, "ept_Lookup failed: %s\n",
                         dcerpc_get_error(dce));
+                failed = 1;
                 return -1;
         }
         return 0;
@@ -375,6 +388,7 @@ lookup_cb(struct dcerpc_context *dce, int status,
                 }
                 fprintf(stderr, "ept_Lookup failed (%s) %s\n",
                         strerror(-status), dcerpc_get_error(dce));
+                failed = 1;
                 is_finished = 1;
                 return;
         }
@@ -382,6 +396,7 @@ lookup_cb(struct dcerpc_context *dce, int status,
         if (rep->status != EPM_STATUS_OK &&
             rep->status != EPM_STATUS_NO_MORE_ENTRIES) {
                 fprintf(stderr, "ept_Lookup status 0x%08x\n", rep->status);
+                failed = 1;
                 dcerpc_free_data(dce, rep);
                 finish_or_free_handle(dce);
                 return;
@@ -418,6 +433,7 @@ bind_cb(struct dcerpc_context *dce, int status,
         if (status != SMB2_STATUS_SUCCESS) {
                 fprintf(stderr, "Failed to bind epm: %s\n",
                         dcerpc_get_error(dce));
+                failed = 1;
                 is_finished = 1;
                 return;
         }
@@ -427,30 +443,25 @@ bind_cb(struct dcerpc_context *dce, int status,
         }
 }
 
-int
-main(int argc, char *argv[])
+/* Log in to IPC$ on the host in url. NULL if it fails. */
+static struct smb2_context *
+connect_smb2(const char *str)
 {
         struct smb2_context *smb2;
-        struct dcerpc_context *dce;
         struct smb2_url *url;
-        struct pollfd pfd;
-
-        if (argc < 2) {
-                usage();
-        }
 
         smb2 = smb2_init_context();
         if (smb2 == NULL) {
                 fprintf(stderr, "Failed to init smb2 context\n");
-                return 1;
+                return NULL;
         }
 
-        url = smb2_parse_url(smb2, argv[1]);
+        url = smb2_parse_url(smb2, str);
         if (url == NULL) {
                 fprintf(stderr, "Failed to parse url: %s\n",
                         smb2_get_error(smb2));
                 smb2_destroy_context(smb2);
-                return 1;
+                return NULL;
         }
         if (url->user) {
                 smb2_set_user(smb2, url->user);
@@ -466,60 +477,99 @@ main(int argc, char *argv[])
                         smb2_get_error(smb2));
                 smb2_destroy_url(url);
                 smb2_destroy_context(smb2);
-                return 1;
+                return NULL;
+        }
+        smb2_destroy_url(url);
+        return smb2;
+}
+
+int
+main(int argc, char *argv[])
+{
+        struct smb2_context *smb2 = NULL;
+        struct dcerpc_context *dce;
+        struct tcp_url tcp;
+        struct pollfd pfd;
+        int is_tcp, rc;
+
+        if (argc < 2) {
+                usage();
         }
 
-        dce = dcerpc_create_context(smb2);
-        if (dce == NULL) {
-                const char *err = smb2_get_error(smb2);
+        is_tcp = !strncmp(argv[1], "tcp://", 6);
+        if (is_tcp) {
+                parse_tcp_url(&tcp, argv[1] + 6);
+                if (tcp.service && strcmp(tcp.service, "epm") &&
+                    strcmp(tcp.service, epm_PIPE_NAME)) {
+                        fprintf(stderr, "Only the service epm can be "
+                                "listed, not %s\n", tcp.service);
+                        free(tcp.buf);
+                        return 1;
+                }
+                dce = create_tcp_context(&tcp);
+                rc = dcerpc_connect_tcp_async(dce, tcp.host, tcp.port,
+                                              &epm_interface, bind_cb, NULL);
+        } else {
+                smb2 = connect_smb2(argv[1]);
+                if (smb2 == NULL) {
+                        return 1;
+                }
+                dce = dcerpc_create_context(smb2);
+                if (dce == NULL) {
+                        const char *err = smb2_get_error(smb2);
 
-                fprintf(stderr, "Failed to create dce context: %s\n",
-                        err[0] ? err : "libdcerpc was built without libsmb2");
-                smb2_disconnect_share(smb2);
-                smb2_destroy_url(url);
-                smb2_destroy_context(smb2);
-                return 1;
+                        fprintf(stderr, "Failed to create dce context: %s\n",
+                                err[0] ? err :
+                                "libdcerpc was built without libsmb2");
+                        smb2_disconnect_share(smb2);
+                        smb2_destroy_context(smb2);
+                        return 1;
+                }
+                rc = dcerpc_connect_context_async(dce, epm_PIPE_NAME,
+                                                  &epm_interface, bind_cb,
+                                                  NULL);
         }
-
-        if (dcerpc_connect_context_async(dce, epm_PIPE_NAME, &epm_interface,
-                                         bind_cb, NULL) != 0) {
+        if (rc) {
                 fprintf(stderr, "Failed to connect to epm: %s\n",
                         dcerpc_get_error(dce));
-                dcerpc_destroy_context(dce);
-                smb2_disconnect_share(smb2);
-                smb2_destroy_url(url);
-                smb2_destroy_context(smb2);
-                return 1;
+                failed = 1;
+                is_finished = 1;
         }
 
         while (!is_finished) {
-                pfd.fd = smb2_get_fd(smb2);
-                pfd.events = smb2_which_events(smb2);
+                pfd.fd = dcerpc_get_fd(dce);
+                pfd.events = dcerpc_which_events(dce);
+                pfd.revents = 0;
 
                 if (poll(&pfd, 1, 1000) < 0) {
                         fprintf(stderr, "poll failed\n");
+                        failed = 1;
                         break;
                 }
-                if (pfd.revents == 0) {
-                        continue;
-                }
-                if (smb2_service(smb2, pfd.revents) < 0) {
-                        fprintf(stderr, "smb2_service failed: %s\n",
-                                smb2_get_error(smb2));
+                /* also when nothing happened: it checks the timeouts */
+                if (dcerpc_service(dce, pfd.revents) < 0) {
+                        if (!failed) {
+                                fprintf(stderr, "Connection failed: %s\n",
+                                        dcerpc_get_error(dce));
+                        }
+                        failed = 1;
                         break;
                 }
         }
 
-        if (total_printed == 0) {
-                printf("No endpoints found.\n");
-        } else {
+        if (total_printed) {
                 printf("Total: %d endpoint(s)\n", total_printed);
+        } else if (!failed) {
+                printf("No endpoints found.\n");
         }
 
         dcerpc_destroy_context(dce);
-        smb2_disconnect_share(smb2);
-        smb2_destroy_url(url);
-        smb2_destroy_context(smb2);
+        if (is_tcp) {
+                free(tcp.buf);
+        } else {
+                smb2_disconnect_share(smb2);
+                smb2_destroy_context(smb2);
+        }
 
-        return 0;
+        return failed;
 }

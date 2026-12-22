@@ -21,6 +21,10 @@ foreach(SRC ${SOURCES})
   install(TARGETS ${TARGET} RUNTIME DESTINATION ${INSTALL_BIN_DIR})
 endforeach()
 
+# The tcp:// URLs
+target_sources(dcerpc-tool PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tcp-url.c)
+target_sources(epm-enum PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/tcp-url.c)
+
 target_link_libraries(dcerpc-tool ${CMAKE_DL_LIBS})
 # IDL-generated coders for services that are not part of libdcerpc,
 # installed as <service>.so: "dcerpc" loads the one its URL names
