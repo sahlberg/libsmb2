@@ -23,6 +23,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -68,7 +69,7 @@ struct rpc_cb_data {
 int usage(int status)
 {
         fprintf(stderr, "Usage:\n"
-                "dcerpc [-j|--json] [-x|--hex] [-c|--coder <file.so>] <smb2-url> [request.yaml]\n\n"
+                "dcerpc [-j|--json] [-x|--hex] [-c|--coder <file.so>] <url> [request.yaml]\n\n"
                 "  -j, --json          Encode responses as JSON instead of YAML\n"
                 "  -x, --hex           Also show the NDR of each request and\n"
                 "                      response, as od -A x -t x1z does\n"
@@ -81,6 +82,14 @@ int usage(int status)
                 "loaded from " DCERPC_CODER_DIR "/<service-name>.so.\n\n"
                 "URL format: "
                 "smb://[<domain;][<username>@]<host>[:<port>]/IPC$/<service-name>\n"
+                "or, for DCE/RPC over TCP: "
+                "tcp://[<realm;][<username>@]<host>[:<port>]/<service-name>\n"
+                "                          "
+                "[?sign|seal][&target=<spn>][&ndr32|ndr64][&timeout=<s>]\n"
+                "Over TCP the only authentication is Kerberos, with sign or "
+                "seal.\n"
+                "Without either the client is anonymous. NTLM is not "
+                "supported.\n"
                 "Request file is YAML (or stdin if omitted). Multiple requests\n"
                 "in one file are separated by a line consisting of only ---.\n");
         exit(status);
@@ -654,11 +663,193 @@ void co_cb(struct dcerpc_context *dce, int status,
         do_request(dce);
 }
 
+/*
+ * The password of user in realm from the file NTLM_USER_FILE names, which
+ * libsmb2 uses too: domain:user:password lines. NULL if it is not there.
+ */
+static char *
+find_password(const char *realm, const char *user)
+{
+        const char *name = getenv("NTLM_USER_FILE");
+        char line[512];
+        char *found = NULL;
+        FILE *f;
+
+        f = name ? fopen(name, "r") : NULL;
+        if (f == NULL) {
+                return NULL;
+        }
+        while (found == NULL && fgets(line, sizeof(line), f)) {
+                char *u, *p;
+
+                line[strcspn(line, "\r\n")] = '\0';
+                u = strchr(line, ':');
+                p = u ? strchr(u + 1, ':') : NULL;
+                if (p == NULL) {
+                        continue;
+                }
+                *u++ = '\0';
+                *p++ = '\0';
+                if (!strcasecmp(u, user) &&
+                    (line[0] == '\0' || !strcasecmp(line, realm))) {
+                        found = strdup(p);
+                }
+        }
+        fclose(f);
+        return found;
+}
+
+/* A tcp:// URL, taken apart in buf */
+struct tcp_url {
+        char *realm;
+        char *user;
+        char *host;
+        uint16_t port;          /* 0: ask the endpoint mapper */
+        char *service;
+        int auth_level;         /* 0: none */
+        char *target;
+        int ndr;
+        int timeout;
+        char *buf;
+};
+
+static void
+parse_tcp_url(struct tcp_url *url, const char *str)
+{
+        char *p, *arg;
+
+        memset(url, 0, sizeof(*url));
+        url->timeout = 30;
+        url->buf = strdup(str);
+        if (url->buf == NULL) {
+                printf("Failed to allocate url\n");
+                exit(10);
+        }
+        url->host = url->buf;
+        arg = strchr(url->host, '?');
+        if (arg) {
+                *arg++ = '\0';
+        }
+        url->service = strchr(url->host, '/');
+        if (url->service == NULL || url->service[1] == '\0') {
+                printf("No service name in URL. Use tcp://<host>/<service>\n");
+                exit(9);
+        }
+        *url->service++ = '\0';
+        p = strrchr(url->host, '@');
+        if (p) {
+                *p = '\0';
+                url->user = url->host;
+                url->host = p + 1;
+                p = strchr(url->user, ';');
+                if (p) {
+                        *p = '\0';
+                        url->realm = url->user;
+                        url->user = p + 1;
+                }
+        }
+        /* [address]:port for IPv6 */
+        p = url->host;
+        if (*p == '[' && strchr(p, ']')) {
+                url->host = p + 1;
+                p = strchr(p, ']');
+                *p++ = '\0';
+        }
+        p = strchr(p, ':');
+        if (p) {
+                char *end;
+                long port = strtol(p + 1, &end, 10);
+
+                if (end == p + 1 || *end != '\0' || port < 1 ||
+                    port > 65535) {
+                        printf("Bad port in URL: %s\n", p + 1);
+                        exit(9);
+                }
+                *p = '\0';
+                url->port = (uint16_t)port;
+        }
+        for (; arg; arg = p) {
+                p = strchr(arg, '&');
+                if (p) {
+                        *p++ = '\0';
+                }
+                if (!strcmp(arg, "sign")) {
+                        url->auth_level = DCERPC_AUTH_LEVEL_INTEGRITY;
+                } else if (!strcmp(arg, "seal")) {
+                        url->auth_level = DCERPC_AUTH_LEVEL_PRIVACY;
+                } else if (!strcmp(arg, "ndr32")) {
+                        url->ndr = 1;
+                } else if (!strcmp(arg, "ndr64")) {
+                        url->ndr = 2;
+                } else if (!strncmp(arg, "target=", 7)) {
+                        url->target = arg + 7;
+                } else if (!strncmp(arg, "timeout=", 8)) {
+                        url->timeout = atoi(arg + 8);
+                } else {
+                        printf("Unknown argument in URL: %s\n", arg);
+                        exit(9);
+                }
+        }
+        if ((url->user || url->target) && url->auth_level == 0) {
+                printf("A user or target needs sign or seal in the URL, "
+                       "for Kerberos\n");
+                exit(9);
+        }
+}
+
+/* A context for a tcp:// URL, not connected yet */
+static struct dcerpc_context *
+create_tcp_context(const struct tcp_url *url)
+{
+        struct dcerpc_context *dce;
+
+        dce = dcerpc_create_context(NULL);
+        if (dce == NULL) {
+                printf("Failed to create dce context\n");
+                exit(10);
+        }
+        dcerpc_set_ndr(dce, url->ndr);
+        if (dcerpc_set_timeout(dce, url->timeout)) {
+                printf("Bad timeout in URL\n");
+                exit(9);
+        }
+        if (url->auth_level) {
+                char *principal = NULL, *password = NULL;
+
+                if (url->user) {
+                        size_t len = strlen(url->user) + 2 +
+                                (url->realm ? strlen(url->realm) : 0);
+
+                        principal = malloc(len);
+                        if (principal == NULL) {
+                                printf("Failed to allocate principal\n");
+                                exit(10);
+                        }
+                        snprintf(principal, len, "%s%s%s", url->user,
+                                 url->realm ? "@" : "",
+                                 url->realm ? url->realm : "");
+                        password = find_password(url->realm ? url->realm : "",
+                                                 url->user);
+                }
+                if (dcerpc_set_kerberos(dce, url->auth_level, principal,
+                                        password, url->target)) {
+                        printf("Failed to set up Kerberos. %s\n",
+                               dcerpc_get_error(dce));
+                        exit(10);
+                }
+                free(principal);
+                free(password);
+        }
+        return dce;
+}
+
 int main(int argc, char *argv[])
 {
-        struct smb2_context *smb2;
+        struct smb2_context *smb2 = NULL;
         struct dcerpc_context *dce;
-        struct smb2_url *url;
+        struct smb2_url *url = NULL;
+        struct tcp_url tcp;
+        int is_tcp;
 	struct pollfd pfd;
         int fd, count, argi;
         uint8_t tmp[65536];
@@ -785,90 +976,102 @@ int main(int argc, char *argv[])
         }
         num_ops = count;
 
-	smb2 = smb2_init_context();
-        if (smb2 == NULL) {
-                fprintf(stderr, "Failed to init context\n");
-                exit(10);
-        }
+        is_tcp = !strncmp(smb_url, "tcp://", 6);
+        if (is_tcp) {
+                parse_tcp_url(&tcp, smb_url + 6);
+                service_name = tcp.service;
+                dce = create_tcp_context(&tcp);
+        } else {
+                smb2 = smb2_init_context();
+                if (smb2 == NULL) {
+                        fprintf(stderr, "Failed to init context\n");
+                        exit(10);
+                }
 
-        url = smb2_parse_url(smb2, smb_url);
-        if (url == NULL) {
-                fprintf(stderr, "Failed to parse url: %s\n",
-                        smb2_get_error(smb2));
-                exit(9);
-        }
-        if (url->path == NULL || url->path[0] == '\0') {
-                printf("No service name in URL. Use smb://<host>/IPC$/<service>\n");
-                exit(9);
-        }
+                url = smb2_parse_url(smb2, smb_url);
+                if (url == NULL) {
+                        fprintf(stderr, "Failed to parse url: %s\n",
+                                smb2_get_error(smb2));
+                        exit(9);
+                }
+                if (url->path == NULL || url->path[0] == '\0') {
+                        printf("No service name in URL. Use smb://<host>/IPC$/<service>\n");
+                        exit(9);
+                }
 
-        if (url->user) {
-                smb2_set_user(smb2, url->user);
-        }
-        if (url->domain) {
-                smb2_set_domain(smb2, url->domain);
-        }
+                if (url->user) {
+                        smb2_set_user(smb2, url->user);
+                }
+                if (url->domain) {
+                        smb2_set_domain(smb2, url->domain);
+                }
 
-        smb2_set_security_mode(smb2, SMB2_NEGOTIATE_SIGNING_ENABLED);
+                smb2_set_security_mode(smb2, SMB2_NEGOTIATE_SIGNING_ENABLED);
 
-        if (smb2_connect_share(smb2, url->server, url->share, NULL) < 0) {
-		printf("Failed to connect to IPC$. %s\n",
-                       smb2_get_error(smb2));
-		exit(10);
-        }
+                if (smb2_connect_share(smb2, url->server, url->share, NULL) < 0) {
+                        printf("Failed to connect to IPC$. %s\n",
+                               smb2_get_error(smb2));
+                        exit(10);
+                }
 
-        dce = dcerpc_create_context(smb2);
-        if (dce == NULL) {
-		printf("Failed to create dce context. %s\n",
-                       smb2_get_error(smb2));
-		exit(10);
+                dce = dcerpc_create_context(smb2);
+                if (dce == NULL) {
+                        printf("Failed to create dce context. %s\n",
+                               smb2_get_error(smb2));
+                        exit(10);
+                }
+                service_name = url->path;
         }
         if (show_hex) {
                 dcerpc_set_stub_cb(dce, stub_cb, NULL);
         }
 
-        service = find_service(url->path);
+        service = find_service(service_name);
         if (service == NULL) {
-                service = load_installed_coder(url->path);
+                service = load_installed_coder(service_name);
         }
         if (service == NULL) {
-                printf("Could not find a service with the name %s\n", url->path);
+                printf("Could not find a service with the name %s\n", service_name);
                 exit(9);
         }
         
-        service_name = url->path;
-        if (dcerpc_connect_context_async(dce,
-                       service->pipe ? service->pipe : url->path,
+        if (is_tcp ?
+            dcerpc_connect_tcp_async(dce, tcp.host, tcp.port,
+                                     service->interface, co_cb, NULL) :
+            dcerpc_connect_context_async(dce,
+                       service->pipe ? service->pipe : service_name,
                        service->interface,
-                       co_cb, NULL) != 0) {
-		printf("Failed to connect dce context. %s\n",
-                       smb2_get_error(smb2));
-		exit(10);
+                       co_cb, NULL)) {
+                printf("Failed to connect dce context. %s\n",
+                       dcerpc_get_error(dce));
+                exit(10);
         }
 
         while (!is_finished) {
-		pfd.fd = smb2_get_fd(smb2);
-		pfd.events = smb2_which_events(smb2);
+                pfd.fd = dcerpc_get_fd(dce);
+                pfd.events = dcerpc_which_events(dce);
 
-		if (poll(&pfd, 1, 1000) < 0) {
-			printf("Poll failed");
-			exit(10);
-		}
-                if (pfd.revents == 0) {
-                        continue;
+                if (poll(&pfd, 1, 1000) < 0) {
+                        printf("Poll failed");
+                        exit(10);
                 }
-		if (smb2_service(smb2, pfd.revents) < 0) {
-			printf("smb2_service failed with : %s\n",
-                               smb2_get_error(smb2));
+                /* also when nothing happened: it checks the timeouts */
+                if (dcerpc_service(dce, pfd.revents) < 0) {
+                        printf("Connection failed with : %s\n",
+                               dcerpc_get_error(dce));
                         rc = 10;
-			break;
-		}
-	}
+                        break;
+                }
+        }
 
         dcerpc_destroy_context(dce);
-        smb2_disconnect_share(smb2);
-        smb2_destroy_url(url);
-        smb2_destroy_context(smb2);
+        if (is_tcp) {
+                free(tcp.buf);
+        } else {
+                smb2_disconnect_share(smb2);
+                smb2_destroy_url(url);
+                smb2_destroy_context(smb2);
+        }
         
 	return rc;
 }

@@ -239,9 +239,11 @@ int dcerpc_register_service(const char *name, const char *pipe,
  * free it. Use this when you need fine-grained smb2 configuration before
  * connecting IPC$ / opening a pipe.
  *
- * smb2 can be NULL. Such a context can only be used to encode and decode,
- * for example in a server that has its own SMB2 implementation and passes
- * the request stubs to the coders. Connecting and calls fail with -EINVAL.
+ * smb2 can be NULL. Such a context can be connected over TCP with
+ * dcerpc_connect_tcp(), or be used only to encode and decode, for example
+ * in a server that has its own SMB2 implementation and passes the request
+ * stubs to the coders. Named pipes, and calls when it is not connected,
+ * fail with -EINVAL.
  * A libdcerpc built without libsmb2 (--without-libsmb2, WITH_LIBSMB2=OFF)
  * only accepts NULL here.
  */
@@ -280,6 +282,58 @@ int dcerpc_connect_context_async(struct dcerpc_context *dce,
 int dcerpc_connect_context(struct dcerpc_context *dce,
                            const char *path, p_syntax_id_t *syntax);
 /*
+ * Connect to server over TCP (ncacn_ip_tcp) and bind to the interface
+ * syntax. dce must be from dcerpc_create_context(NULL), and is good for
+ * one connection. server is a host name or address. With port 0 the
+ * server's endpoint mapper (port 135) is asked for the port; else port is
+ * the one the interface is served on.
+ *
+ * cb is called with 0 once bound, or -errno, always from dcerpc_service()
+ * or dcerpc_destroy_context(). It is not called when this function itself
+ * fails. Resolving server, and getting Kerberos tickets, blocks.
+ *
+ * Afterwards dcerpc_call_async() and dcerpc_call() work as over a named
+ * pipe. When the connection fails so do all calls, and later ones.
+ *
+ * Without RPC-level security (dcerpc_set_kerberos(),
+ * dcerpc_set_schannel()) the client is anonymous, and nothing is signed
+ * or encrypted.
+ */
+int dcerpc_connect_tcp_async(struct dcerpc_context *dce,
+                             const char *server, uint16_t port,
+                             p_syntax_id_t *syntax,
+                             dcerpc_cb cb, void *cb_data);
+/* The same, waiting for the result. Returns 0 or -errno. */
+int dcerpc_connect_tcp(struct dcerpc_context *dce,
+                       const char *server, uint16_t port,
+                       p_syntax_id_t *syntax);
+/*
+ * For an event loop: wait for the poll() events dcerpc_which_events() on
+ * dcerpc_get_fd(), then pass what happened to dcerpc_service(). Ask for
+ * both again each time, as the fd changes while connecting. For timeouts
+ * call dcerpc_service() at least once a second, with revents 0 if nothing
+ * happened. It returns < 0 once the connection has failed, after calling
+ * the callbacks of all calls, or if a callback destroyed dce.
+ * With an smb2 context these are smb2_get_fd(), smb2_which_events() and
+ * smb2_service().
+ */
+int dcerpc_get_fd(struct dcerpc_context *dce);
+int dcerpc_which_events(struct dcerpc_context *dce);
+int dcerpc_service(struct dcerpc_context *dce, int revents);
+/*
+ * Return 0 or -EINVAL.
+ *
+ * dcerpc_set_timeout(): fail the connection when the server has been
+ * silent for this many seconds while connecting or during a call. 0, the
+ * default, is to wait for ever. With smb2 see also smb2_set_timeout().
+ * dcerpc_set_ndr(): the transfer syntaxes to offer, 0 for NDR32 and NDR64
+ * (the default), 1 for NDR32 and 2 for NDR64. Set it before connecting.
+ * With smb2 it is what the SMB URL asks for: ?ndr32,
+ * ?ndr64 or ?ndr3264.
+ */
+int dcerpc_set_timeout(struct dcerpc_context *dce, int seconds);
+int dcerpc_set_ndr(struct dcerpc_context *dce, int ndr);
+/*
  * RPC-level security with a Netlogon secure channel (auth type 68):
  * every PDU after the bind is signed (DCERPC_AUTH_LEVEL_INTEGRITY) or
  * also sealed (DCERPC_AUTH_LEVEL_PRIVACY) with sch, from
@@ -296,6 +350,27 @@ struct dcerpc_schannel;
 int dcerpc_set_schannel(struct dcerpc_context *dce,
                         struct dcerpc_schannel *sch, int auth_level,
                         const char *domain, const char *computer);
+/*
+ * RPC-level security with Kerberos (auth type 16): client and server
+ * authenticate each other, and every PDU after the bind is signed
+ * (DCERPC_AUTH_LEVEL_INTEGRITY) or also sealed
+ * (DCERPC_AUTH_LEVEL_PRIVACY). It is meant for TCP. On a named pipe the
+ * SMB2 session does the same, but it can be used there too.
+ *
+ * principal is who to be (user@REALM), with password or, if that is NULL,
+ * with credentials from the credential cache. If principal is NULL too the
+ * default credentials are used (see kerberos(7)). target is the service
+ * principal (service/host[@REALM]) or GSS-API host based service
+ * (service@host) of the server; NULL is host@server, which needs server to
+ * be the host's name and not its address. A named pipe needs a target.
+ *
+ * Call before connecting. The endpoint mapper is asked without security.
+ * Returns 0 or -errno, -ENOTSUP if libdcerpc was built without Kerberos.
+ */
+#define DCERPC_AUTH_TYPE_KERBEROS   16
+int dcerpc_set_kerberos(struct dcerpc_context *dce, int auth_level,
+                        const char *principal, const char *password,
+                        const char *target);
 /*
  * cb is called with the NDR stub data of each request once it is
  * encoded (reply 0), and of each reply before it is decoded (reply 1):
@@ -322,7 +397,10 @@ void *dcerpc_get_pdu_payload(struct dcerpc_pdu *pdu);
 
 int dcerpc_open_async(struct dcerpc_context *dce, dcerpc_cb cb, void *cb_data);
 /*
- * Issue an async DCE/RPC request (FSCTL_PIPE_TRANSCEIVE).
+ * Issue an async DCE/RPC request. Several can be in flight at once, and
+ * their callbacks come in the order the replies do. That takes a server
+ * that agrees to it in the bind, as Windows does, and it is never done with
+ * schannel. Else each call is sent when the one before it is complete.
  *
  * Reply memory ownership (success path)
  * -------------------------------------

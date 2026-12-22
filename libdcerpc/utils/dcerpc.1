@@ -1,21 +1,21 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
 .TH DCERPC 1 2026-10-14 libdcerpc "User Commands"
 .SH NAME
-dcerpc \- send DCE/RPC requests written in YAML to an SMB2 server
+dcerpc \- send DCE/RPC requests written in YAML to a server
 .SH SYNOPSIS
 .B dcerpc
 .RB [ \-j | \-\-json ]
 .RB [ \-x | \-\-hex ]
 .RB [ \-c | \-\-coder
 .IR file.so ]
-.I smb2-url
+.I url
 .RI [ request.yaml ]
 .SH DESCRIPTION
 .B dcerpc
 connects to the
 .B IPC$
-share of an SMB2 server, binds to a DCE/RPC service over a named pipe,
-and sends one or more requests to it.
+share of an SMB2 server, or to a server over TCP, binds to a DCE/RPC
+service there, and sends one or more requests to it.
 Each request is written in YAML.
 .B dcerpc
 encodes it as NDR, sends it, and prints the decoded reply as YAML,
@@ -98,9 +98,12 @@ Print a short usage message and exit with status 0.
 .RS
 .nf
 smb://[\fIdomain\fR;][\fIuser\fR@]\fIhost\fR[:\fIport\fR]/IPC$/\fIservice\fR[?\fIarguments\fR]
+tcp://[\fIrealm\fR;][\fIuser\fR@]\fIhost\fR[:\fIport\fR]/\fIservice\fR[?\fIarguments\fR]
 .fi
 .RE
 .PP
+The first reaches the service through a named pipe over SMB2, the second
+directly over TCP.
 The share must be
 .BR IPC$ ,
 and the path names the service.
@@ -137,14 +140,47 @@ Services loaded with
 .B \-c
 are added to this list.
 .PP
-The URL arguments are those of libsmb2, for example
+The arguments of an smb URL are those of libsmb2, for example
 .B sec=ntlmssp
 or
 .B sec=krb5
 to choose the authentication, and
 .B seal
 to encrypt the connection.
+.PP
+Without a port in a tcp URL, the endpoint mapper of the server is asked
+where the service is.
+Its arguments are separated by
+.B &
+and are:
+.TP
+.BR sign ", " seal
+Authenticate with Kerberos, and sign or also encrypt all requests and
+replies.
+Without either the client is anonymous and nothing is protected.
+.TP
+.BI target= principal
+The service principal of the server, instead of
+.BI host@ host\fR.
+.TP
+.BR ndr32 ", " ndr64
+Offer only this transfer syntax, and not both.
+.TP
+.BI timeout= seconds
+Give up when the server is silent for this long.
+The default is 30, and 0 is never.
 .SH AUTHENTICATION
+Over TCP the only authentication is Kerberos, with
+.B sign
+or
+.B seal
+in the URL.
+NTLM is not supported there.
+The user is a Kerberos principal of
+.IR realm .
+The password is read as described below, and when there is none, or no
+user in the URL, the credential cache is used.
+.PP
 With NTLMSSP the user is taken from the URL, or is the name of the
 local user when the URL does not name one.
 The password is read from the file named by the

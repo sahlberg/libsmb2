@@ -13,3 +13,5 @@
 #cmakedefine HAVE_SYS_UNISTD_H
 #cmakedefine HAVE_UNISTD_H
 #cmakedefine HAVE_LIBSMB2
+#cmakedefine HAVE_DCERPC_TCP
+#cmakedefine HAVE_GSSAPI

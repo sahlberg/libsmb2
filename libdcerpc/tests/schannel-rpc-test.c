@@ -153,6 +153,8 @@ put32(uint8_t *b, uint32_t v)
         b[3] = (uint8_t)(v >> 24);
 }
 
+static int ack_flags;     /* more for the BIND_ACK */
+
 /*
  * A BIND_ACK accepting NDR32 for call_id 2, shaped as ad-adc's: with
  * auth, a sec_trailer for our level and context id and a 12-byte
@@ -171,7 +173,7 @@ bind_ack(uint8_t *b, int level, int hsign, int with_auth)
         memset(b, 0, 128);
         b[0] = 5;
         b[2] = 12;
-        b[3] = 0x03 | (hsign ? 0x04 : 0);
+        b[3] = (uint8_t)(0x03 | (hsign ? 0x04 : 0) | ack_flags);
         b[4] = 0x10;
         put32(b + 12, 2);
         put16(b + 16, 4280);
@@ -357,6 +359,40 @@ test_fragment_write(unsigned shortfall)
         session_close(&s);
 }
 
+/*
+ * Requests and replies share a sequence number, so there is one call at a
+ * time: the second is not sent before the reply to the first, though the
+ * server would take it.
+ */
+static void
+test_one_at_a_time(void)
+{
+        struct session s;
+        smb2_command_cb first;
+
+        printf("one call at a time\n");
+        ack_flags = 0x10;       /* PFC_CONC_MPX */
+        CHECK(session_open(&s, DCERPC_AUTH_LEVEL_INTEGRITY, 1, 1) == 0);
+        ack_flags = 0;
+        CHECK(session_call(&s) == 0);
+        CHECK(sent_len == sizeof(req_l5_hsign) && sent[12] == 3);
+        first = last_cb;
+        last_cb = NULL;
+        CHECK(session_call(&s) == 0);
+        CHECK(sent_len == 0 && last_cb == NULL);
+        last_cb = first;
+        reply(s.smb2, 0, rep_l5_hsign, sizeof(rep_l5_hsign));
+        CHECK(cb_done && cb_status == 0);
+        CHECK(sent_len == sizeof(req_l5_hsign) && sent[12] == 4);
+        cb_done = 0;
+        dcerpc_destroy_context(s.dce);
+        s.dce = NULL;
+        CHECK(cb_done && cb_status == -ECANCELED);
+        /* the request it left behind is still answered */
+        last_cb(s.smb2, SMB2_STATUS_CANCELLED, NULL, last_priv);
+        session_close(&s);
+}
+
 static void
 test_bind(void)
 {
@@ -512,6 +548,7 @@ main(void)
         test_fragment_write(0);
         test_fragment_write(1);
         test_fragment_write(UINT32_MAX);
+        test_one_at_a_time();
         test_bind();
         test_signed(1, req_l5_hsign, sizeof(req_l5_hsign),
                     rep_l5_hsign, sizeof(rep_l5_hsign));

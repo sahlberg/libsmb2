@@ -4,12 +4,17 @@
 # transport. schannel-rpc-test runs a schannel client over a fake one.
 check_PROGRAMS = wkssvc-coder-test srvsvc-coder-test winreg-coder-test \
 	lsa-coder-test samr-coder-test dssetup-coder-test netlogon-coder-test epm-coder-test \
-	codertest-coder-test server-test schannel-test
+	codertest-coder-test server-test schannel-test tcp-test
+# gss-rpc-test provides the gss_*() calls libdcerpc makes
+if HAVE_GSSAPI
+check_PROGRAMS += gss-rpc-test
+endif
 # schannel-rpc-test plays the server over a fake transport: it provides
 # the smb2_cmd_*_async() calls, so it needs the libsmb2 transport, and
 # its definitions must win over libsmb2's in a static build too.
 if HAVE_LIBSMB2
-check_PROGRAMS += schannel-rpc-test
+# and so does mux-test, which has both transports
+check_PROGRAMS += schannel-rpc-test mux-test
 endif
 TESTS = $(check_PROGRAMS)
 
@@ -24,8 +29,14 @@ epm_coder_test_SOURCES = epm-coder-test.c coder-test.c coder-test.h
 codertest_coder_test_SOURCES = codertest-coder-test.c coder-test.c coder-test.h
 server_test_SOURCES = server-test.c
 schannel_test_SOURCES = schannel-test.c
+tcp_test_SOURCES = tcp-test.c
+gss_rpc_test_SOURCES = gss-rpc-test.c
+gss_rpc_test_LDADD = $(LDADD) $(GSSAPI_LIBS)
+gss_rpc_test_LDFLAGS = -Wl,--allow-multiple-definition
 schannel_rpc_test_SOURCES = schannel-rpc-test.c schannel-rpc-vectors.h
 schannel_rpc_test_LDFLAGS = -Wl,--allow-multiple-definition
+mux_test_SOURCES = mux-test.c
+mux_test_LDFLAGS = -Wl,--allow-multiple-definition
 nodist_codertest_coder_test_SOURCES = codertest_coder.c codertest_coder.h
 
 # codertest.idl is a test-only interface for NDR layouts the real

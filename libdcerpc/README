@@ -1,5 +1,5 @@
-libdcerpc is a DCE/RPC library. It uses libsmb2 named pipes as
-transport and implements NDR32/NDR64 as well as YAML and JSON coders for
+libdcerpc is a DCE/RPC library. Its transports are named pipes, with
+libsmb2, and for clients also TCP. It implements NDR32/NDR64 as well as YAML and JSON coders for
 the srvsvc, lsarpc, samr, dssetup, netlogon, winreg, wkssvc and epm
 interfaces.
 
@@ -9,6 +9,22 @@ libdcerpc is distributed under the 2-Clause BSD licence. See COPYING.
   pkg-config: libdcerpc
 
 Public headers are installed under <dcerpc/>.
+
+Transports
+==========
+A context from dcerpc_create_context(smb2) or dcerpc_create_context_smb()
+is for a named pipe, and one from dcerpc_create_context(NULL) can be
+connected over TCP with dcerpc_connect_tcp(), which asks the server's
+endpoint mapper for the port. After that calls are the same for both. In
+an event loop use dcerpc_get_fd(), dcerpc_which_events() and
+dcerpc_service().
+
+Several calls can be in flight on a connection if the server agrees to
+that when binding, as Windows does. If not they are sent one by one.
+
+A named pipe is protected by its SMB2 session. Over TCP use
+dcerpc_set_kerberos() to authenticate, and to sign or seal. Without it
+the client is anonymous. NTLM is not supported over TCP.
 
 Platforms
 =========
@@ -37,6 +53,9 @@ or with CMake:
   make
   make install
 
+Kerberos needs GSS-API (libgssapi_krb5). It is left out if that is not
+found, or with ./configure --without-libkrb5 or cmake -DWITH_GSSAPI=OFF.
+
 Without libsmb2
 ---------------
 libdcerpc can also be built without any dependency on libsmb2:
@@ -45,14 +64,15 @@ libdcerpc can also be built without any dependency on libsmb2:
 or
   cmake -DWITH_LIBSMB2=OFF <srcdir>
 
-This builds only the coders and the server runtime. Use it in a server
+This builds the coders, the client over TCP and the server runtime. Use
+it in a server
 that has its own SMB2 transport: <dcerpc/server.h> takes the bytes
 clients write to a named pipe, does BIND and fragmentation, dispatches
 the requests to stub implementations through the coders and gives back
 the bytes to return to their reads. The coders can also be used directly,
-with a context from dcerpc_create_context(NULL). Binding and calls, the
-client side, are not available and fail with -EINVAL. The utilities and
-the examples are not built.
+with a context from dcerpc_create_context(NULL). Named pipes are not
+available to clients, and connecting to one fails with -EINVAL. The
+utilities and the examples are not built.
 
 From the libsmb2 tree, libdcerpc is built together with libsmb2 against
 the uninstalled library (disable with ./configure --disable-libdcerpc or

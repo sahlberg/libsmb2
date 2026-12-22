@@ -30,7 +30,10 @@ libdcerpc_la_SOURCES = \
 	dcerpc.c \
 	dcerpc-dtyp.c \
 	dcerpc-epm.c \
+	dcerpc-gss.c \
+	dcerpc-smb2.c \
 	dcerpc-server.c \
+	dcerpc-tcp.c \
 	dcerpc-unicode.c \
 	schannel.c \
 	dcerpc-private.h
@@ -39,7 +42,7 @@ SOCURRENT=1
 SOREVISION=0
 SOAGE=0
 
-libdcerpc_la_LIBADD = srvsvc/libsrvsvc.la wkssvc/libwkssvc.la winreg/libwinreg.la lsa/liblsa.la samr/libsamr.la dssetup/libdssetup.la netlogon/libnetlogon.la epm/libepm.la $(LIBSMB2_LIBS)
+libdcerpc_la_LIBADD = srvsvc/libsrvsvc.la wkssvc/libwkssvc.la winreg/libwinreg.la lsa/liblsa.la samr/libsamr.la dssetup/libdssetup.la netlogon/libnetlogon.la epm/libepm.la $(LIBSMB2_LIBS) $(GSSAPI_LIBS)
 libdcerpc_la_LDFLAGS = \
 	-version-info $(SOCURRENT):$(SOREVISION):$(SOAGE) \
 	-bindir $(bindir) \

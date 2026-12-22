@@ -77,7 +77,6 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #ifdef HAVE_LIBSMB2
 #include <smb2/smb2.h>
 #include <smb2/libsmb2.h>
-#include <smb2/libsmb2-raw.h>
 #endif
 #include <dcerpc/dcerpc.h>
 #include <dcerpc/dcerpc-dtyp.h>
@@ -91,6 +90,12 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #include <dcerpc/schannel.h>
 #include <dcerpc/epm.h>
 #include "dcerpc-private.h"
+
+/* Either transport can bind and call; without both only coding is left */
+#if defined(HAVE_LIBSMB2) || defined(HAVE_DCERPC_TCP)
+#define DCERPC_CLIENT 1
+#include <time.h>
+#endif
 
 struct dcerpc_service *dcerpc_services = NULL;
 
@@ -190,64 +195,10 @@ p_syntax_id_t ndr64_syntax = {
 };
 
 /*
- * An SMB2 request in flight on behalf of a dcerpc context. Tracked so that
- * dcerpc_destroy_context() can cancel it: the user callback is invoked
- * with -ECANCELED and the request is marked orphaned, so that when SMB2
- * later completes (or cancels) it, the SMB2 callback only frees it.
- */
-struct dcerpc_pending {
-        struct dcerpc_pending *next;
-        int orphaned;
-        dcerpc_cb cb;
-        void *cb_data;
-};
-
-struct dcerpc_context {
-        struct smb2_context *smb2;
-        struct dcerpc_pending *pending;
-        int destroying;
-        /*
-         * Set when dcerpc_create_context_smb() allocated/connected the
-         * smb2 context. dcerpc_destroy_context() will then disconnect
-         * the IPC$ share and free smb2.
-         */
-        int owns_smb2;
-        const char *path;
-        p_syntax_id_t *syntax;
-#ifdef HAVE_LIBSMB2
-        smb2_file_id file_id;
-#endif
-
-        uint8_t tctx_id; /* presentation context ID: 0 NDR32, 1 NDR64 */
-        uint8_t packed_drep[4];
-        uint32_t call_id;
-        uint16_t max_xmit_frag; /* server's max_recv_frag from BIND_ACK */
-        /*
-         * RPC-level security, from dcerpc_set_schannel(): the secure
-         * channel (the caller's), the auth level, and the names the bind
-         * gives for it. header_sign is set when the BIND_ACK agreed to
-         * sign PDU headers too.
-         */
-        struct dcerpc_schannel *sch;
-        uint8_t auth_level;
-        char *auth_domain;
-        char *auth_computer;
-        int header_sign;
-        int pipe_failed;
-        dcerpc_stub_cb stub_cb;
-        void *stub_cb_data;
-        char error_string[1024];
-};
-
-static void dcerpc_set_error(struct dcerpc_context *dce,
-                             const char *error_string, ...)
-        DCERPC_PRINTF(2, 3);
-
-/*
  * Errors are kept in the dcerpc context, and are also copied to the
  * smb2 context when there is one, so smb2_get_error() still sees them.
  */
-static void
+void
 dcerpc_set_error(struct dcerpc_context *dce, const char *error_string, ...)
 {
         va_list ap;
@@ -267,9 +218,22 @@ dcerpc_set_error(struct dcerpc_context *dce, const char *error_string, ...)
 }
 
 /*
- * A context created without an smb2 context can only encode and decode.
+ * The auth type of the RPC-level security of this context, 0 if none.
  */
-static int
+static uint8_t
+dcerpc_auth_type(const struct dcerpc_context *dce)
+{
+        if (dce->sch != NULL) {
+                return DCERPC_AUTH_TYPE_SCHANNEL;
+        }
+        return dce->krb5 ? DCERPC_AUTH_TYPE_KERBEROS : 0;
+}
+
+/*
+ * A context created without an smb2 context can only encode and decode,
+ * unless it is connected over TCP.
+ */
+int
 dcerpc_need_smb2(struct dcerpc_context *dce)
 {
         if (dce->smb2 == NULL) {
@@ -383,6 +347,7 @@ struct dcerpc_response_pdu {
 #define PDU_TYPE_BIND_NAK           13
 #define PDU_TYPE_ALTER_CONTEXT      14
 #define PDU_TYPE_ALTER_CONTEXT_RESP 15
+#define PDU_TYPE_AUTH3              16
 #define PDU_TYPE_SHUTDOWN           17
 #define PDU_TYPE_CO_CANCEL          18
 #define PDU_TYPE_ORPHANED           19
@@ -420,7 +385,6 @@ struct dcerpc_response_pdu {
 #define NL_FLAG_OEM_NETBIOS_COMPUTER_NAME   0x00000002
 
 struct dcerpc_cb_data {
-        struct dcerpc_pending pending;
         struct dcerpc_context *dce;
         dcerpc_cb cb;
         void *cb_data;
@@ -550,7 +514,6 @@ dcerpc_check_coders(struct smb2_context *smb2)
 }
 
 struct dcerpc_pdu {
-        struct dcerpc_pending pending;
         struct dcerpc_header hdr;
 
         union {
@@ -580,19 +543,17 @@ struct dcerpc_pdu {
         uint32_t call_id;
 
         /*
-         * Multi-fragment REQUEST: all fragments back to back. Fragments
-         * before the last are sent with WRITE, the last with TRANSCEIVE.
+         * A call: the next one, the encoded REQUEST or BIND until it is
+         * sent, and the reply so far, collapsed into one fragment.
          */
-        uint8_t *frag_buf;
-        size_t frag_len;
-        size_t frag_pos;
-        uint16_t write_length;
-
-        /* Multi-fragment response reassembly (named-pipe / IOCTL) */
+        struct dcerpc_pdu *next_call;
+        int sent;
+        int is_bind;
+        uint8_t *req_buf;
+        size_t req_len;
         uint8_t *reasm_buf;
         size_t reasm_len;
         size_t reasm_cap;
-        int awaiting_verifier; /* The request has consumed a Schannel sequence number. */
 
         int top_level;
         /*
@@ -1084,212 +1045,124 @@ dcerpc_create_context(struct smb2_context *smb2)
         return ctx;
 }
 
+static void
+dcerpc_free_secret(char *secret)
+{
+        volatile char *p = secret;
+
+        if (secret == NULL) {
+                return;
+        }
+        while (*p != '\0') {
+                *p++ = '\0';
+        }
+        free(secret);
+}
+
+/* The end of dcerpc_destroy_context(): nothing refers to dce any more */
+static void
+dcerpc_free_context(struct dcerpc_context *dce)
+{
+        struct smb2_context *smb2 = dce->owns_smb2 ? dce->smb2 : NULL;
+
+        free(dce->server);
+#ifdef HAVE_GSSAPI
+        dcerpc_gss_destroy(dce->gss);
+#endif
+        free(dce->krb5_principal);
+        dcerpc_free_secret(dce->krb5_password);
+        free(dce->krb5_target);
+        free(dce->path);
+        free(dce->auth_domain);
+        free(dce->auth_computer);
+        free(dce->in_buf);
+        free(dce);
+
+        if (smb2) {
+                dcerpc_smb2_disconnect(smb2);
+        }
+}
+
 /*
- * Convenience constructor: create an smb2 context from an SMB URL, apply
- * user/domain and query args from the URL, connect IPC$, and wrap it in a
- * dcerpc context that owns the smb2 lifecycle.
- *
- * URL format (same as smb2_parse_url):
- *   smb://[[domain;]user@]server[:port]/[share[/path]][?args]
- *
- * Query args are applied by smb2_parse_url (e.g. ?sign, ?seal, ?sec=ntlmssp).
- * Signing is not forced here; pass ?sign when the client wants it.
- *
- * The share path is ignored for tree connect; DCE/RPC named pipes always
- * use IPC$. Call dcerpc_connect_context() afterwards to open the pipe.
- *
- * On success the returned context owns smb2; dcerpc_destroy_context() will
- * disconnect IPC$ and destroy the smb2 context. On failure returns NULL.
+ * Around anything that can call back into the application, which may
+ * destroy the context: it stays until the last dcerpc_release().
  */
-#ifdef HAVE_LIBSMB2
-struct dcerpc_context *
-dcerpc_create_context_smb(const char *smb_url)
-{
-        struct smb2_context *smb2;
-        struct smb2_url *url;
-        struct dcerpc_context *dce;
-
-        if (smb_url == NULL) {
-                return NULL;
-        }
-
-        smb2 = smb2_init_context();
-        if (smb2 == NULL) {
-                return NULL;
-        }
-
-        url = smb2_parse_url(smb2, smb_url);
-        if (url == NULL) {
-                smb2_destroy_context(smb2);
-                return NULL;
-        }
-
-        if (url->user) {
-                smb2_set_user(smb2, url->user);
-        }
-        if (url->domain) {
-                smb2_set_domain(smb2, url->domain);
-        }
-
-        if (smb2_connect_share(smb2, url->server, "IPC$", NULL) < 0) {
-                smb2_destroy_url(url);
-                smb2_destroy_context(smb2);
-                return NULL;
-        }
-        smb2_destroy_url(url);
-
-        dce = dcerpc_create_context(smb2);
-        if (dce == NULL) {
-                smb2_disconnect_share(smb2);
-                smb2_destroy_context(smb2);
-                return NULL;
-        }
-
-        dce->owns_smb2 = 1;
-        return dce;
-}
-
-int
-dcerpc_connect_context_async(struct dcerpc_context *dce, const char *path,
-                             p_syntax_id_t *syntax,
-                             dcerpc_cb cb, void *cb_data)
-{
-        if (dcerpc_need_smb2(dce)) {
-                return -EINVAL;
-        }
-        dce->call_id = 2;
-        dce->path = strdup(path);
-        if (dce->path == NULL) {
-                dcerpc_set_error(dce, "Failed to allocate path for "
-                                 "dcercp context.");
-                return -ENOMEM;
-        }
-        dce->syntax = syntax;
-        dce->packed_drep[0] = DCERPC_DR_ASCII;
-        if (!smb2_get_endianness(dce->smb2)) {
-                dce->packed_drep[0] |= DCERPC_DR_LITTLE_ENDIAN;
-        }
-
-        if (dcerpc_open_async(dce, cb, cb_data) != 0) {
-                return -1;
-        }
-
-        return 0;
-}
-
 static void
-dcerpc_close_cb(struct smb2_context *smb2 _U_, int status _U_,
-                void *command_data _U_, void *private_data _U_)
+dcerpc_hold(struct dcerpc_context *dce)
 {
-        /* best-effort close on destroy; nothing to free */
+        dce->busy++;
 }
 
-static void
-dcerpc_track(struct dcerpc_context *dce, struct dcerpc_pending *p,
-             dcerpc_cb cb, void *cb_data)
+/* Returns non-zero if the context is gone */
+static int
+dcerpc_release(struct dcerpc_context *dce)
 {
-        p->orphaned = 0;
-        p->cb = cb;
-        p->cb_data = cb_data;
-        p->next = dce->pending;
-        dce->pending = p;
+        if (--dce->busy == 0 && dce->destroying) {
+                dcerpc_free_context(dce);
+                return 1;
+        }
+        return dce->destroying;
 }
 
+/* Take a call off the list, tell its caller how it ended, and free it */
 static void
-dcerpc_untrack(struct dcerpc_context *dce, struct dcerpc_pending *p)
+dcerpc_complete_call(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
+                     int status, void *data)
 {
-        struct dcerpc_pending **pp;
+        struct dcerpc_pdu **pp;
 
-        for (pp = &dce->pending; *pp; pp = &(*pp)->next) {
-                if (*pp == p) {
-                        *pp = p->next;
-                        p->next = NULL;
-                        return;
-                }
+        for (pp = &dce->calls; *pp != pdu; pp = &(*pp)->next_call) {
+        }
+        *pp = pdu->next_call;
+        if (pdu->sent) {
+                dce->in_flight--;
+        }
+        pdu->cb(dce, status, data, pdu->cb_data);
+        dcerpc_free_pdu(dce, pdu);
+}
+
+void
+dcerpc_close_transport(struct dcerpc_context *dce)
+{
+        void *transport = dce->transport;
+
+        dce->transport = NULL;
+        if (transport != NULL) {
+                dce->ops->close(transport);
+        }
+        dce->deadline = 0;
+        dce->in_len = 0;
+}
+
+/* Everybody who waits for something hears that it ended with status */
+static void
+dcerpc_complete_all(struct dcerpc_context *dce, int status)
+{
+        struct dcerpc_cb_data *data = dce->connecting;
+
+        if (data != NULL) {
+                dce->connecting = NULL;
+                data->cb(dce, status, NULL, data->cb_data);
+                free(data);
+        }
+        while (dce->calls != NULL) {
+                dcerpc_complete_call(dce, dce->calls, status, NULL);
         }
 }
-
-#else /* !HAVE_LIBSMB2 */
-struct dcerpc_context *
-dcerpc_create_context_smb(const char *smb_url _U_)
-{
-        return NULL;
-}
-
-int
-dcerpc_connect_context_async(struct dcerpc_context *dce,
-                             const char *path _U_,
-                             p_syntax_id_t *syntax _U_,
-                             dcerpc_cb cb _U_, void *cb_data _U_)
-{
-        return dcerpc_need_smb2(dce);
-}
-#endif /* HAVE_LIBSMB2 */
 
 void
 dcerpc_destroy_context(struct dcerpc_context *dce)
 {
-#ifdef HAVE_LIBSMB2
-        struct smb2_context *smb2;
-        int owns_smb2;
-        int i;
-        int opened = 0;
-#endif
-        struct dcerpc_pending *p;
-
         if (dce == NULL || dce->destroying) {
                 return;
         }
         dce->destroying = 1;
 
-        /*
-         * Cancel requests still in flight. Their SMB2 callbacks will run
-         * later (reply, or smb2_destroy_context()) and must not touch dce.
-         */
-        while ((p = dce->pending) != NULL) {
-                dce->pending = p->next;
-                p->next = NULL;
-                p->orphaned = 1;
-                if (p->cb) {
-                        p->cb(dce, -ECANCELED, NULL, p->cb_data);
-                }
-        }
-
-#ifdef HAVE_LIBSMB2
-        for (i = 0; i < SMB2_FD_SIZE; i++) {
-                if (dce->file_id[i]) {
-                        opened = 1;
-                        break;
-                }
-        }
-        if (opened && dce->smb2) {
-                struct smb2_close_request cl_req;
-                struct smb2_pdu *pdu;
-
-                memset(&cl_req, 0, sizeof(cl_req));
-                memcpy(cl_req.file_id, dce->file_id, SMB2_FD_SIZE);
-                pdu = smb2_cmd_close_async(dce->smb2, &cl_req,
-                                           dcerpc_close_cb, NULL);
-                if (pdu) {
-                        smb2_queue_pdu(dce->smb2, pdu);
-                }
-        }
-
-        smb2 = dce->smb2;
-        owns_smb2 = dce->owns_smb2;
-#endif
-
-        free(discard_const(dce->path));
-        free(dce->auth_domain);
-        free(dce->auth_computer);
-        free(dce);
-
-#ifdef HAVE_LIBSMB2
-        if (owns_smb2 && smb2) {
-                smb2_disconnect_share(smb2);
-                smb2_destroy_context(smb2);
-        }
-#endif
+        dcerpc_hold(dce);
+        dcerpc_close_transport(dce);
+        dcerpc_complete_all(dce, -ECANCELED);
+        /* From a callback, this leaves it to who called that */
+        dcerpc_release(dce);
 }
 
 int
@@ -1306,9 +1179,9 @@ dcerpc_set_schannel(struct dcerpc_context *dce,
                 return -EINVAL;
         }
         /* The bind carries the auth: it is too late once bound */
-        if (dce->max_xmit_frag != 0) {
+        if (dce->max_xmit_frag != 0 || dce->krb5) {
                 dcerpc_set_error(dce, "DCERPC schannel must be set before "
-                                 "the bind");
+                                 "the bind, and without Kerberos");
                 return -EINVAL;
         }
         d = strdup(domain);
@@ -1324,6 +1197,86 @@ dcerpc_set_schannel(struct dcerpc_context *dce,
         dce->auth_computer = c;
         dce->sch = sch;
         dce->auth_level = (uint8_t)auth_level;
+        return 0;
+}
+
+#if defined(HAVE_GSSAPI) && defined(DCERPC_CLIENT)
+/* strdup() that passes NULL on */
+static int
+dcerpc_dup(char **out, const char *str)
+{
+        *out = str ? strdup(str) : NULL;
+        return str != NULL && *out == NULL;
+}
+
+int
+dcerpc_set_kerberos(struct dcerpc_context *dce, int auth_level,
+                    const char *principal, const char *password,
+                    const char *target)
+{
+        char *p, *w, *t;
+
+        if (dce == NULL || (principal == NULL && password != NULL) ||
+            (auth_level != DCERPC_AUTH_LEVEL_INTEGRITY &&
+             auth_level != DCERPC_AUTH_LEVEL_PRIVACY)) {
+                return -EINVAL;
+        }
+        if (dce->ops != NULL || dce->connecting != NULL ||
+            dce->sch != NULL) {
+                dcerpc_set_error(dce, "DCERPC Kerberos must be set before "
+                                 "connecting, and without schannel");
+                return -EINVAL;
+        }
+        if (dce->smb2 != NULL && target == NULL) {
+                dcerpc_set_error(dce, "DCERPC Kerberos over a named pipe "
+                                 "needs a target");
+                return -EINVAL;
+        }
+        if (dcerpc_dup(&p, principal) | dcerpc_dup(&w, password) |
+            dcerpc_dup(&t, target)) {
+                free(p);
+                dcerpc_free_secret(w);
+                free(t);
+                return -ENOMEM;
+        }
+        free(dce->krb5_principal);
+        dcerpc_free_secret(dce->krb5_password);
+        free(dce->krb5_target);
+        dce->krb5_principal = p;
+        dce->krb5_password = w;
+        dce->krb5_target = t;
+        dce->krb5 = 1;
+        dce->auth_level = (uint8_t)auth_level;
+        return 0;
+}
+#else
+int
+dcerpc_set_kerberos(struct dcerpc_context *dce, int auth_level _U_,
+                    const char *principal _U_, const char *password _U_,
+                    const char *target _U_)
+{
+        dcerpc_set_error(dce, "libdcerpc was built without Kerberos");
+        return -ENOTSUP;
+}
+#endif
+
+int
+dcerpc_set_ndr(struct dcerpc_context *dce, int ndr)
+{
+        if (dce == NULL || dce->smb2 != NULL || ndr < 0 || ndr > 2) {
+                return -EINVAL;
+        }
+        dce->ndr = ndr;
+        return 0;
+}
+
+int
+dcerpc_set_timeout(struct dcerpc_context *dce, int seconds)
+{
+        if (dce == NULL || dce->smb2 != NULL || seconds < 0) {
+                return -EINVAL;
+        }
+        dce->timeout = seconds;
         return 0;
 }
 
@@ -1403,7 +1356,7 @@ dcerpc_free_pdu(struct dcerpc_context *dce _U_, struct dcerpc_pdu *pdu)
         }
 
         dcerpc_mem_free(pdu->payload);
-        free(pdu->frag_buf);
+        free(pdu->req_buf);
         free(pdu->reasm_buf);
         free(pdu->ptrs);
         free(pdu);
@@ -2080,11 +2033,11 @@ dcerpc_header_coder(struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
 
 /*
  * The connection-oriented PDUs after the header (bind, request,
- * response, ...) and the transport that sends them over an SMB2 named
- * pipe. Built without libsmb2 only the stubs at the end of this block
- * remain.
+ * response, ...) and the transports that send them, over an SMB2 named
+ * pipe or TCP. Built without either, only the stubs at the end of this
+ * block remain.
  */
-#ifdef HAVE_LIBSMB2
+#ifdef DCERPC_CLIENT
 
 /*
  * p_syntax_id_t.if_version is a single u_int32 with the major version in
@@ -2350,12 +2303,12 @@ dcerpc_pdu_coder(struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
                 return -1;
         }
         /*
-         * As in dce_frags_status(): no auth trailer was negotiated,
+         * As in dcerpc_input_fragment(): no auth trailer was negotiated,
          * except the one a BIND_ACK answers our authenticated BIND with
-         * (smb2_bind_cb() checks it).
+         * (dcerpc_bind_reply() checks it).
          */
         if (pdu->direction == DCERPC_DECODE && pdu->hdr.auth_length != 0 &&
-            !(ptype == PDU_TYPE_BIND_ACK && ctx->sch != NULL)) {
+            !(ptype == PDU_TYPE_BIND_ACK && dcerpc_auth_type(ctx))) {
                 dcerpc_set_error(ctx, "DCERPC PDU has an auth trailer but "
                                  "none was negotiated");
                 return -1;
@@ -2398,386 +2351,85 @@ dcerpc_pdu_coder(struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
 }
 
 /*
- * Multi-fragment RESPONSE reassembly over SMB named pipes.
- *
- * FSCTL_PIPE_TRANSCEIVE may return only the first fragment(s). Further
- * fragments must be read from the pipe with SMB2 READ until PFC_LAST_FRAG.
- *
- * Return values for dce_frags_status():
- *   0  complete (single fragment or full multi-fragment set in buffer)
- *   1  need more data from the pipe
- *  -1  hard error (corrupt headers / lengths)
+ * The security context of dce, schannel or Kerberos: how long its token
+ * is for a chunk padded to DCE_AUTH_PAD_ALIGN, and protecting or checking
+ * a fragment. frag is its 24 byte header, len bytes of stub and padding,
+ * and the sec_trailer, which the token follows. With header signing the
+ * signature covers all of that, else the stub and padding; sealing covers
+ * the stub and padding.
  */
-#define DCE_FRAG_DONE       0
-#define DCE_FRAG_NEED_MORE  1
-#define DCE_FRAG_ERROR     (-1)
-
-#define DCE_FRAG_READ_SIZE  65536
-
-static int
-dce_frags_status(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
-                 const uint8_t *buf, size_t len)
+static size_t
+dcerpc_auth_token_len(struct dcerpc_context *dce, int seal _U_)
 {
-        size_t offset = 0;
-        uint32_t saved_dir = pdu->direction;
-
-        pdu->direction = DCERPC_DECODE;
-
-        if (len < 16) {
-                pdu->direction = saved_dir;
-                return DCE_FRAG_NEED_MORE;
+#ifdef HAVE_GSSAPI
+        if (dce->gss != NULL) {
+                return dcerpc_gss_token_len(dce->gss, seal,
+                                            DCE_AUTH_PAD_ALIGN);
         }
-
-        while (1) {
-                struct dcerpc_header hdr;
-                struct dcerpc_iovec tmpiov;
-
-                if (len - offset < 16) {
-                        pdu->direction = saved_dir;
-                        return DCE_FRAG_NEED_MORE;
-                }
-
-                /* dcerpc_header_coder only reads when decoding */
-                tmpiov = (struct dcerpc_iovec){
-                        .buf = (uint8_t *)(void *)(buf + offset),
-                        .max_offset = len - offset,
-                };
-                if (dcerpc_header_coder(dce, pdu, &tmpiov, &hdr)) {
-                        pdu->direction = saved_dir;
-                        return DCE_FRAG_ERROR;
-                }
-
-                if (hdr.rpc_vers != 5 || hdr.rpc_vers_minor != 0) {
-                        pdu->direction = saved_dir;
-                        return DCE_FRAG_ERROR;
-                }
-                /* A reply, or a fragment of one, to some other call */
-                if (hdr.call_id != pdu->call_id) {
-                        dcerpc_set_error(dce, "DCERPC reply call_id %u, "
-                                         "expected %u", hdr.call_id,
-                                         pdu->call_id);
-                        pdu->direction = saved_dir;
-                        return DCE_FRAG_ERROR;
-                }
-                /*
-                 * Without a security context a reply has no auth
-                 * trailer; one that claims to would have its trailer
-                 * decoded as stub data, unverified. With one,
-                 * dce_unfragment_auth() checks every trailer.
-                 */
-                if (hdr.auth_length != 0 && dce->sch == NULL) {
-                        dcerpc_set_error(dce, "DCERPC reply has an auth "
-                                         "trailer but none was negotiated");
-                        pdu->direction = saved_dir;
-                        return DCE_FRAG_ERROR;
-                }
-
-                /* Non-RESPONSE (FAULT, BIND_ACK, ...) is a single PDU */
-                if (hdr.PTYPE != PDU_TYPE_RESPONSE) {
-                        /* ... and can not follow RESPONSE fragments */
-                        if (offset != 0) {
-                                dcerpc_set_error(dce, "DCERPC PDU type %d "
-                                                 "in a RESPONSE fragment set",
-                                                 hdr.PTYPE);
-                                pdu->direction = saved_dir;
-                                return DCE_FRAG_ERROR;
-                        }
-                        if (hdr.frag_length < 16) {
-                                pdu->direction = saved_dir;
-                                return DCE_FRAG_ERROR;
-                        }
-                        if (offset + hdr.frag_length > len) {
-                                pdu->direction = saved_dir;
-                                return DCE_FRAG_NEED_MORE;
-                        }
-                        pdu->direction = saved_dir;
-                        return DCE_FRAG_DONE;
-                }
-
-                /* RESPONSE fragments are at least common+response header */
-                if (hdr.frag_length < 24) {
-                        dcerpc_set_error(dce, "DCERPC fragment length out "
-                                         "of bounds");
-                        pdu->direction = saved_dir;
-                        return DCE_FRAG_ERROR;
-                }
-                if (offset + hdr.frag_length > len) {
-                        pdu->direction = saved_dir;
-                        return DCE_FRAG_NEED_MORE;
-                }
-                if (hdr.pfc_flags & PFC_LAST_FRAG) {
-                        pdu->direction = saved_dir;
-                        return DCE_FRAG_DONE;
-                }
-                offset += hdr.frag_length;
-        }
+#endif
+        return dce->sch != NULL ? DCERPC_SCHANNEL_TOKEN_LEN : 0;
 }
 
-/*
- * Collapse a complete multi-fragment RESPONSE in-place into a single
- * fragment (first header + concatenated stubs). Call only after
- * dce_frags_status() returned DCE_FRAG_DONE.
- */
 static int
-dce_unfragment_iov(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
-                   struct dcerpc_iovec *iov)
+dcerpc_auth_protect(struct dcerpc_context *dce, int seal, uint8_t *frag,
+                    size_t len, size_t token_len _U_)
 {
-        int offset = 0;
-        int unfragment_len;
-        struct dcerpc_header hdr, next_hdr;
-        struct dcerpc_iovec tmpiov;
-        uint32_t saved_dir = pdu->direction;
+        size_t pre = dce->header_sign ? 24 : 0;
+        size_t post = dce->header_sign ? DCE_SEC_TRAILER_LEN : 0;
+        uint8_t *token = frag + 24 + len + DCE_SEC_TRAILER_LEN;
 
-        pdu->direction = DCERPC_DECODE;
-        iov->offset = 0;
-        if (dcerpc_header_coder(dce, pdu, iov, &hdr)) {
-                pdu->direction = saved_dir;
-                return -1;
-        }
-        iov->offset = 0;
-        /*
-         * A single PDU (any non-RESPONSE, or a RESPONSE that is its own
-         * last fragment) ends at its frag_length, and the reply holds
-         * nothing after it: bytes past it are not part of the stub.
-         */
-        if (hdr.PTYPE != PDU_TYPE_RESPONSE ||
-            (hdr.pfc_flags & PFC_LAST_FRAG)) {
-                pdu->direction = saved_dir;
-                if (hdr.frag_length != iov->max_offset) {
-                        dcerpc_set_error(dce, "DCERPC PDU of %u bytes in "
-                                         "a %zu byte reply",
-                                         hdr.frag_length, iov->max_offset);
+#ifdef HAVE_GSSAPI
+        if (dce->gss != NULL) {
+                if (dcerpc_gss_protect(dce->gss, seal, frag + 24 - pre, pre,
+                                       len, post, token, token_len)) {
+                        dcerpc_set_error(dce, "DCERPC could not protect the "
+                                         "request: %s",
+                                         dcerpc_gss_error(dce->gss));
                         return -1;
                 }
                 return 0;
         }
-
-        if (hdr.frag_length < 24 || (size_t)hdr.frag_length > iov->max_offset) {
-                dcerpc_set_error(dce, "DCERPC fragment length out of "
-                                 "bounds");
-                pdu->direction = saved_dir;
+#endif
+        if (dce->sch == NULL ||
+            dcerpc_schannel_protect(dce->sch, seal, frag + 24, len,
+                                    frag + 24 - pre, pre + len + post, NULL,
+                                    token)) {
+                dcerpc_set_error(dce, "DCERPC schannel could not "
+                                 "protect the request");
                 return -1;
         }
-
-        offset += hdr.frag_length;
-        unfragment_len = hdr.frag_length;
-        do {
-                if (offset < 0 || (size_t)offset > iov->max_offset ||
-                    iov->max_offset - (size_t)offset < 24) {
-                        dcerpc_set_error(dce, "DCERPC truncated multi-"
-                                         "fragment response");
-                        pdu->direction = saved_dir;
-                        return -1;
-                }
-
-                tmpiov = (struct dcerpc_iovec){
-                        .buf = iov->buf + offset,
-                        .max_offset = iov->max_offset - offset,
-                };
-                if (dcerpc_header_coder(dce, pdu, &tmpiov, &next_hdr)) {
-                        pdu->direction = saved_dir;
-                        return -1;
-                }
-
-                if (next_hdr.PTYPE != PDU_TYPE_RESPONSE) {
-                        dcerpc_set_error(dce, "DCERPC PDU type %d in a "
-                                         "RESPONSE fragment set",
-                                         next_hdr.PTYPE);
-                        pdu->direction = saved_dir;
-                        return -1;
-                }
-                if (next_hdr.frag_length < 24 ||
-                    (size_t)offset + next_hdr.frag_length > iov->max_offset) {
-                        dcerpc_set_error(dce, "DCERPC next fragment "
-                                         "length out of bounds");
-                        pdu->direction = saved_dir;
-                        return -1;
-                }
-
-                memmove(iov->buf + unfragment_len, iov->buf + offset + 24,
-                        next_hdr.frag_length - 24);
-                unfragment_len += next_hdr.frag_length - 24;
-                offset += next_hdr.frag_length;
-
-                /*
-                 * frag_length is 16-bit; combined stubs may exceed 64K.
-                 * The decoder uses alloc_hint / NDR layout, not frag_length,
-                 * once iov->max_offset is set to the full reassembled size.
-                 */
-                if (unfragment_len <= 0xffff) {
-                        hdr.frag_length = (uint16_t)unfragment_len;
-                }
-                if (next_hdr.pfc_flags & PFC_LAST_FRAG) {
-                        hdr.pfc_flags |= PFC_LAST_FRAG;
-                }
-                /* Write updated first-fragment header back */
-                pdu->direction = DCERPC_ENCODE;
-                iov->offset = 0;
-                if (dcerpc_header_coder(dce, pdu, iov, &hdr)) {
-                        pdu->direction = saved_dir;
-                        return -1;
-                }
-                pdu->direction = DCERPC_DECODE;
-        } while (!(next_hdr.pfc_flags & PFC_LAST_FRAG));
-
-        /* As for a single PDU: nothing may follow the last fragment */
-        if ((size_t)offset != iov->max_offset) {
-                dcerpc_set_error(dce, "DCERPC %zu bytes after the last "
-                                 "fragment", iov->max_offset - offset);
-                pdu->direction = saved_dir;
-                return -1;
-        }
-
-        iov->offset = 0;
-        iov->max_offset = (size_t)unfragment_len;
-        pdu->direction = saved_dir;
         return 0;
 }
 
-/*
- * dce_unfragment_iov() for a schannel context: check and unprotect each
- * fragment of the reply in place, then collapse them into one PDU (the
- * first header, then the stubs without padding or auth trailers) with
- * auth_length 0. Every RESPONSE fragment, and a FAULT that has one, must
- * carry a valid auth trailer; only an unsigned FAULT on its own, which a
- * server may send when it rejects the auth, is taken as it is. Any
- * failed check of a trailer ends the secure channel.
- */
 static int
-dce_unfragment_auth(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
-                    struct dcerpc_iovec *iov)
+dcerpc_auth_unprotect(struct dcerpc_context *dce, int seal, uint8_t *frag,
+                      size_t len, size_t token_len)
 {
-        int seal = dce->auth_level == DCERPC_AUTH_LEVEL_PRIVACY;
-        size_t min_token = seal ? DCERPC_SCHANNEL_TOKEN_LEN :
-                DCERPC_SCHANNEL_SIGN_TOKEN_LEN;
-        size_t offset = 0, out = 24;
-        uint32_t saved_dir = pdu->direction;
-        struct dcerpc_header first, hdr;
-        int last;
+        size_t pre = dce->header_sign ? 24 : 0;
+        size_t post = dce->header_sign ? DCE_SEC_TRAILER_LEN : 0;
+        uint8_t *token = frag + 24 + len + DCE_SEC_TRAILER_LEN;
 
-        pdu->direction = DCERPC_DECODE;
-        do {
-                struct dcerpc_iovec tmpiov = {
-                        .buf = iov->buf + offset,
-                        .max_offset = iov->max_offset - offset,
-                };
-                uint8_t *f = iov->buf + offset;
-                uint32_t context_id;
-                size_t t, stub;
-                uint8_t pad;
-
-                if (iov->max_offset - offset < 24 ||
-                    dcerpc_header_coder(dce, pdu, &tmpiov, &hdr)) {
-                        goto fail;
-                }
-                if (offset == 0) {
-                        first = hdr;
-                }
-                if (hdr.frag_length < 24 ||
-                    hdr.frag_length > iov->max_offset - offset) {
-                        dcerpc_set_error(dce, "DCERPC fragment length out "
-                                         "of bounds");
-                        goto fail;
-                }
-                if (hdr.auth_length == 0) {
-                        if (offset == 0 && hdr.PTYPE == PDU_TYPE_FAULT &&
-                            hdr.frag_length >= 32 && hdr.frag_length == iov->max_offset) {
-                                /* An unsigned FAULT completes this call without
-                                 * consuming a reply verifier sequence number. */
-                                pdu->awaiting_verifier = 0;
-                                iov->offset = 0;
-                                pdu->direction = saved_dir;
-                                return 0;
-                        }
-                        dcerpc_set_error(dce, "DCERPC reply without an auth "
-                                         "trailer on a schannel context");
-                        goto fail;
-                }
-                if (hdr.auth_length < min_token ||
-                    (size_t)hdr.auth_length + DCE_SEC_TRAILER_LEN + 24 >
-                    hdr.frag_length) {
-                        dcerpc_set_error(dce, "DCERPC reply auth_length %u "
-                                         "out of bounds", hdr.auth_length);
-                        goto fail;
-                }
-                t = hdr.frag_length - hdr.auth_length - DCE_SEC_TRAILER_LEN;
-                pad = f[t + 2];
-                if (hdr.packed_drep[0] & DCERPC_DR_LITTLE_ENDIAN) {
-                        context_id = (uint32_t)f[t + 4] |
-                                ((uint32_t)f[t + 5] << 8) |
-                                ((uint32_t)f[t + 6] << 16) |
-                                ((uint32_t)f[t + 7] << 24);
-                } else {
-                        context_id = ((uint32_t)f[t + 4] << 24) |
-                                ((uint32_t)f[t + 5] << 16) |
-                                ((uint32_t)f[t + 6] << 8) |
-                                (uint32_t)f[t + 7];
-                }
-                if (f[t] != DCERPC_AUTH_TYPE_SCHANNEL ||
-                    f[t + 1] != dce->auth_level ||
-                    pad >= DCE_AUTH_PAD_ALIGN || pad > t - 24 ||
-                    context_id != DCE_AUTH_CONTEXT_ID) {
-                        dcerpc_set_error(dce, "DCERPC reply auth trailer "
-                                         "is not ours");
-                        goto fail;
-                }
-                if (dcerpc_schannel_unprotect(dce->sch, seal,
-                                              f + 24, t - 24,
-                                              dce->header_sign ? f : f + 24,
-                                              dce->header_sign ?
-                                              t + DCE_SEC_TRAILER_LEN :
-                                              t - 24,
-                                              f + t + DCE_SEC_TRAILER_LEN,
-                                              hdr.auth_length)) {
+#ifdef HAVE_GSSAPI
+        if (dce->gss != NULL) {
+                if (dcerpc_gss_unprotect(dce->gss, seal, frag + 24 - pre,
+                                         pre, len, post, token, token_len)) {
                         dcerpc_set_error(dce, "DCERPC reply failed the "
-                                         "schannel check");
-                        goto fail;
+                                         "Kerberos check: %s",
+                                         dcerpc_gss_error(dce->gss));
+                        return -1;
                 }
-                stub = t - 24 - pad;
-                if (offset != 0) {
-                        memmove(iov->buf + out, f + 24, stub);
-                }
-                out += stub;
-                offset += hdr.frag_length;
-                last = (hdr.pfc_flags & PFC_LAST_FRAG) ||
-                       hdr.PTYPE != PDU_TYPE_RESPONSE;
-                if (!last && iov->max_offset - offset < 24) {
-                        dcerpc_set_error(dce, "DCERPC truncated multi-"
-                                         "fragment response");
-                        goto fail;
-                }
-        } while (!last);
-
-        /* Nothing may follow the last fragment */
-        if (offset != iov->max_offset) {
-                dcerpc_set_error(dce, "DCERPC %zu bytes after the last "
-                                 "fragment", iov->max_offset - offset);
-                goto fail;
+                return 0;
         }
-
-        /*
-         * The collapsed PDU has no trailer. frag_length is 16 bits and
-         * combined stubs may be longer: the decoder goes by max_offset.
-         */
-        if (out <= 0xffff) {
-                first.frag_length = (uint16_t)out;
+#endif
+        if (dce->sch == NULL ||
+            dcerpc_schannel_unprotect(dce->sch, seal, frag + 24, len,
+                                      frag + 24 - pre, pre + len + post,
+                                      token, token_len)) {
+                dcerpc_set_error(dce, "DCERPC reply failed the "
+                                 "schannel check");
+                return -1;
         }
-        pdu->awaiting_verifier = 0;
-        first.auth_length = 0;
-        first.pfc_flags |= PFC_LAST_FRAG;
-        pdu->direction = DCERPC_ENCODE;
-        iov->offset = 0;
-        if (dcerpc_header_coder(dce, pdu, iov, &first)) {
-                goto fail;
-        }
-        iov->offset = 0;
-        iov->max_offset = out;
-        pdu->direction = saved_dir;
         return 0;
-
- fail:
-        pdu->direction = saved_dir;
-        return -1;
 }
 
 static int
@@ -2814,291 +2466,324 @@ dcerpc_reasm_append(struct dcerpc_pdu *pdu, const uint8_t *data, size_t len)
         return 0;
 }
 
-struct dcerpc_frag_read {
-        struct dcerpc_pdu *pdu;
-        uint8_t *buf;
-};
-
-static void dcerpc_send_pdu_cb_and_free(struct dcerpc_context *dce,
-                                        struct dcerpc_pdu *pdu,
-                                        int status, void *command_data);
-static void dcerpc_finish_call_from_reasm(struct dcerpc_context *dce,
-                                          struct dcerpc_pdu *pdu);
-static int dcerpc_read_more_frags(struct dcerpc_context *dce,
-                                  struct dcerpc_pdu *pdu);
+/* The transport's part of the connection is over, and so are all calls */
 static void
-dcerpc_frag_read_cb(struct smb2_context *smb2, int status,
-                    void *command_data, void *private_data)
+dcerpc_association_failed(struct dcerpc_context *dce, int status)
 {
-        struct dcerpc_frag_read *fr = private_data;
-        struct dcerpc_pdu *pdu = fr->pdu;
-        struct dcerpc_context *dce = pdu->dce;
-        struct smb2_read_reply *rep = command_data;
-        uint32_t nread = 0;
-
-        if (pdu->pending.orphaned) {
-                free(fr->buf);
-                free(fr);
-                dcerpc_free_pdu(NULL, pdu);
+        if (dce->destroying) {
                 return;
         }
-
-        /* A fragment larger than our read buffer: take what we got. */
-        if (status == SMB2_STATUS_BUFFER_OVERFLOW) {
-                status = SMB2_STATUS_SUCCESS;
-        }
-        if (status != SMB2_STATUS_SUCCESS) {
-                smb2_set_error(smb2, "DCERPC fragment READ failed "
-                               "(0x%08x) %s", status, nterror_to_str(status));
-                free(fr->buf);
-                free(fr);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -nterror_to_errno(status),
-                                           NULL);
-                return;
-        }
-
-        if (rep) {
-                nread = rep->data_length;
-        }
-        /* fr->buf holds no more than was asked for */
-        if (nread > DCE_FRAG_READ_SIZE) {
-                smb2_set_error(smb2, "DCERPC fragment READ returned %u "
-                               "bytes, more than the %d asked for", nread,
-                               DCE_FRAG_READ_SIZE);
-                free(fr->buf);
-                free(fr);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EIO, NULL);
-                return;
-        }
-        if (nread == 0) {
-                smb2_set_error(smb2, "DCERPC fragment READ returned 0 bytes "
-                               "before LAST_FRAG");
-                free(fr->buf);
-                free(fr);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EIO, NULL);
-                return;
-        }
-
-        if (dcerpc_reasm_append(pdu, fr->buf, nread)) {
-                smb2_set_error(smb2, "DCERPC failed to grow reassembly buffer");
-                free(fr->buf);
-                free(fr);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -ENOMEM, NULL);
-                return;
-        }
-
-        free(fr->buf);
-        free(fr);
-
-        dcerpc_finish_call_from_reasm(dce, pdu);
+        dce->association_error = status;
+        dcerpc_close_transport(dce);
+        dcerpc_complete_all(dce, status);
 }
 
-static int
-dcerpc_read_more_frags(struct dcerpc_context *dce, struct dcerpc_pdu *pdu)
+static uint16_t
+dcerpc_peek16(const uint8_t *pdu, size_t offset)
 {
-        struct dcerpc_frag_read *fr;
-        struct smb2_read_request req;
-        struct smb2_pdu *smb2_pdu;
+        const uint8_t *p = pdu + offset;
 
-        fr = calloc(1, sizeof(*fr));
-        if (fr == NULL) {
-                return -ENOMEM;
-        }
-        fr->pdu = pdu;
-        fr->buf = malloc(DCE_FRAG_READ_SIZE);
-        if (fr->buf == NULL) {
-                free(fr);
-                return -ENOMEM;
-        }
+        return (pdu[4] & DCERPC_DR_LITTLE_ENDIAN) ?
+                (uint16_t)(p[0] | (p[1] << 8)) :
+                (uint16_t)((p[0] << 8) | p[1]);
+}
 
-        memset(&req, 0, sizeof(req));
-        req.length = DCE_FRAG_READ_SIZE;
-        req.offset = 0;
-        req.buf = fr->buf;
-        memcpy(req.file_id, dce->file_id, SMB2_FD_SIZE);
-        req.minimum_count = 0;
-        req.channel = SMB2_CHANNEL_NONE;
+static uint32_t
+dcerpc_peek32(const uint8_t *pdu, size_t offset)
+{
+        const uint8_t *p = pdu + offset;
 
-        smb2_pdu = smb2_cmd_read_async(dce->smb2, &req, dcerpc_frag_read_cb,
-                                       fr);
-        if (smb2_pdu == NULL) {
-                free(fr->buf);
-                free(fr);
-                return -ENOMEM;
+        return (pdu[4] & DCERPC_DR_LITTLE_ENDIAN) ?
+                (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24) :
+                ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+                ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+/*
+ * Check the auth trailer of a fragment of a reply (len bytes, more than a
+ * RESPONSE header) on a context with RPC-level security, and unseal its
+ * stub in place. This has to be done in the order the fragments arrive,
+ * whichever calls they belong to. *stub_len is set to the length of the
+ * stub without padding. Returns 0, or -1 for a fragment the server did not
+ * send like this.
+ */
+static int
+dcerpc_check_fragment(struct dcerpc_context *dce, uint8_t *buf, size_t len,
+                      size_t *stub_len)
+{
+        int seal = dce->auth_level == DCERPC_AUTH_LEVEL_PRIVACY;
+        size_t min_token = dce->sch == NULL ? 1 :
+                seal ? DCERPC_SCHANNEL_TOKEN_LEN :
+                DCERPC_SCHANNEL_SIGN_TOKEN_LEN;
+        size_t auth_len = dcerpc_peek16(buf, 10);
+        size_t t;
+        uint8_t pad;
+
+        if (auth_len == 0) {
+                dcerpc_set_error(dce, "DCERPC reply without an auth "
+                                 "trailer on an authenticated context");
+                return -1;
         }
-        smb2_queue_pdu(dce->smb2, smb2_pdu);
+        if (auth_len < min_token ||
+            auth_len + DCE_SEC_TRAILER_LEN + 24 > len) {
+                dcerpc_set_error(dce, "DCERPC reply auth_length %zu out of "
+                                 "bounds", auth_len);
+                return -1;
+        }
+        t = len - auth_len - DCE_SEC_TRAILER_LEN;
+        pad = buf[t + 2];
+        if (buf[t] != dcerpc_auth_type(dce) ||
+            buf[t + 1] != dce->auth_level ||
+            pad >= DCE_AUTH_PAD_ALIGN || pad > t - 24 ||
+            dcerpc_peek32(buf, t + 4) != DCE_AUTH_CONTEXT_ID) {
+                dcerpc_set_error(dce, "DCERPC reply auth trailer is not "
+                                 "ours");
+                return -1;
+        }
+        if (dcerpc_auth_unprotect(dce, seal, buf, t - 24, auth_len)) {
+                return -1;
+        }
+        *stub_len = t - 24 - pad;
         return 0;
 }
 
 /*
- * Process reassembly buffer: read more if incomplete, else unfragment
- * and deliver the decoded response.
+ * The reply to pdu is complete: pdu->reasm_buf is one PDU without an auth
+ * trailer, a RESPONSE or a FAULT. Decode it and complete the call.
  */
 static void
-dcerpc_finish_call_from_reasm(struct dcerpc_context *dce,
-                              struct dcerpc_pdu *pdu)
+dcerpc_finish_call(struct dcerpc_context *dce, struct dcerpc_pdu *pdu)
 {
-        struct dcerpc_iovec iov;
-        void *payload;
-        int st;
-
-        st = dce_frags_status(dce, pdu, pdu->reasm_buf, pdu->reasm_len);
-        if (st == DCE_FRAG_NEED_MORE) {
-                if (dcerpc_read_more_frags(dce, pdu)) {
-                        dcerpc_send_pdu_cb_and_free(dce, pdu, -ENOMEM, NULL);
-                }
-                return;
-        }
-        if (st == DCE_FRAG_ERROR) {
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
-        }
-
-        iov = (struct dcerpc_iovec){
+        struct dcerpc_iovec iov = {
                 .buf = pdu->reasm_buf,
                 .max_offset = pdu->reasm_len,
         };
-
-        if ((dce->sch != NULL ? dce_unfragment_auth(dce, pdu, &iov) :
-             dce_unfragment_iov(dce, pdu, &iov))) {
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
-        }
+        void *payload;
 
         /*
          * FAULT PDUs are not handled by dcerpc_pdu_coder. Extract the
          * fault status so callers get a useful error instead of
          * "No decoder for PDU type 3".
          */
-        if (iov.max_offset >= 3 && iov.buf[2] == PDU_TYPE_FAULT) {
-                uint32_t fault_status = 0;
-
-                if (iov.max_offset >= 28) {
-                        iov.offset = 24;
-                        /* in the FAULT PDU's own byte order */
-                        pdu->hdr.packed_drep[0] = iov.buf[4];
-                        if (dcerpc_get_uint32(dce, pdu, &iov,
-                                              &fault_status)) {
-                                fault_status = 0;
-                        }
-                }
+        if (iov.buf[2] == PDU_TYPE_FAULT) {
                 dcerpc_set_error(dce, "DCERPC FAULT status=0x%08x",
-                                 fault_status);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EACCES, NULL);
+                                 iov.max_offset >= 28 ?
+                                 dcerpc_peek32(iov.buf, 24) : 0);
+                dcerpc_complete_call(dce, pdu, -EACCES, NULL);
                 return;
         }
 
-        if (dce->stub_cb && iov.max_offset >= 24) {
+        if (dce->stub_cb) {
                 dce->stub_cb(dce, 1, iov.buf + 24, iov.max_offset - 24,
                              dce->stub_cb_data);
         }
         if (dcerpc_pdu_coder(dce, pdu, &iov, PDU_TYPE_RESPONSE)) {
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
+                dcerpc_complete_call(dce, pdu, -EINVAL, NULL);
                 return;
         }
 
         payload = pdu->payload;
         pdu->payload = NULL;
-        dcerpc_send_pdu_cb_and_free(dce, pdu, 0, payload);
-}
-
-static void
-dcerpc_send_pdu_cb_and_free(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
-                            int status, void *command_data)
-{
-        dcerpc_cb pdu_cb = pdu->cb;
-        void *pdu_cb_data = pdu->cb_data;
-
-        if (pdu->awaiting_verifier) {
-                dce->pipe_failed = 1;
-                if (status == 0) {
-                        dcerpc_set_error(dce, "Schannel exchange ended without a verified reply");
-                        status = -EIO;
-                }
-        }
-        dcerpc_untrack(dce, &pdu->pending);
-        pdu_cb(dce, status, command_data, pdu_cb_data);
-        dcerpc_free_pdu(dce, pdu);
+        dcerpc_complete_call(dce, pdu, 0, payload);
 }
 
 /*
- * Free the output of a PIPE_TRANSCEIVE reply the callback will not use.
- * libsmb2 decodes every reply whose status is not of error severity
- * (warnings such as BUFFER_OVERFLOW, informational ones) as an ioctl
- * reply with an allocated output, whatever its status; an error reply
- * is a struct smb2_error_reply instead and has no output of ours.
+ * Add a fragment of the reply to pdu, and complete the call with the last
+ * one. Returns 0, or -errno if the fragment makes no sense, after which
+ * nothing that follows it can be trusted to either.
  */
-static void
-dcerpc_free_ioctl_output(struct smb2_context *smb2, uint32_t status,
-                         struct smb2_ioctl_reply *rep)
+static int
+dcerpc_input_fragment(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
+                      uint8_t *buf, size_t len)
 {
-        if (rep == NULL || status == SMB2_STATUS_STOPPED_ON_SYMLINK) {
-                return;
-        }
-        if ((status & SMB2_STATUS_SEVERITY_MASK) ==
-            SMB2_STATUS_SEVERITY_ERROR &&
-            status != SMB2_STATUS_MORE_PROCESSING_REQUIRED) {
-                return;
-        }
-        smb2_free_data(smb2, rep->output);
-        rep->output = NULL;
-}
+        size_t stub_len = len - 24;
+        size_t skip = pdu->reasm_len ? 24 : 0;
+        uint8_t ptype = buf[2];
+        int last = ptype == PDU_TYPE_FAULT || (buf[3] & PFC_LAST_FRAG);
 
-static void
-dcerpc_call_cb(struct smb2_context *smb2, int status,
-               void *command_data, void *private_data)
-{
-        struct dcerpc_pdu *pdu = private_data;
-        struct dcerpc_context *dce = pdu->dce;
-        struct smb2_ioctl_reply *rep = command_data;
-
-        if (pdu->pending.orphaned) {
-                dcerpc_free_ioctl_output(smb2, status, rep);
-                dcerpc_free_pdu(NULL, pdu);
-                return;
+        if (len < 24 ||
+            (ptype != PDU_TYPE_RESPONSE && ptype != PDU_TYPE_FAULT) ||
+            (ptype == PDU_TYPE_FAULT && pdu->reasm_len)) {
+                dcerpc_set_error(dce, "DCERPC PDU type %d of %zu bytes is "
+                                 "not a reply to a call", ptype, len);
+                return -EPROTO;
         }
-
-        pdu->direction = DCERPC_DECODE;
-
-        /*
-         * The response did not fit max_output_response: the output holds
-         * the start of it and the rest is read from the pipe.
-         */
-        if (status == SMB2_STATUS_BUFFER_OVERFLOW) {
-                status = SMB2_STATUS_SUCCESS;
-        }
-        if (status != SMB2_STATUS_SUCCESS) {
-                dcerpc_free_ioctl_output(smb2, status, rep);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -nterror_to_errno(status), NULL);
-                return;
+        if (dcerpc_auth_type(dce) == 0) {
+                /* It would be decoded as stub data, unverified */
+                if (dcerpc_peek16(buf, 10) != 0) {
+                        dcerpc_set_error(dce, "DCERPC reply has an auth "
+                                         "trailer but none was negotiated");
+                        return -EPROTO;
+                }
+        } else if (ptype == PDU_TYPE_FAULT && len >= 32 &&
+                   dcerpc_peek16(buf, 10) == 0) {
+                /*
+                 * A server may send an unsigned FAULT when it rejects the
+                 * auth. It completes the call without a verifier.
+                 */
+        } else if (dcerpc_check_fragment(dce, buf, len, &stub_len)) {
+                return -EACCES;
         }
 
-        dcerpc_mem_free(pdu->payload);
-        pdu->payload = NULL;
-
-        pdu->payload = dcerpc_mem_init(pdu->decode_size);
-        if (pdu->payload == NULL) {
-                smb2_free_data(dce->smb2, rep->output);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -ENOMEM, NULL);
-                return;
-        }
-
-        /* Seed reassembly buffer from the PIPE_TRANSCEIVE output */
-        free(pdu->reasm_buf);
-        pdu->reasm_buf = NULL;
-        pdu->reasm_len = 0;
-        pdu->reasm_cap = 0;
-
-        if (rep->output_count && rep->output) {
-                if (dcerpc_reasm_append(pdu, rep->output, rep->output_count)) {
-                        smb2_free_data(dce->smb2, rep->output);
-                        dcerpc_send_pdu_cb_and_free(dce, pdu, -ENOMEM, NULL);
-                        return;
+        if (pdu->reasm_len == 0) {
+                pdu->direction = DCERPC_DECODE;
+                dcerpc_mem_free(pdu->payload);
+                pdu->payload = dcerpc_mem_init(pdu->decode_size);
+                if (pdu->payload == NULL) {
+                        return -ENOMEM;
                 }
         }
-        smb2_free_data(dce->smb2, rep->output);
+        if (dcerpc_reasm_append(pdu, buf + skip, 24 + stub_len - skip)) {
+                dcerpc_set_error(dce, "DCERPC reply is too large");
+                return -ENOMEM;
+        }
+        if (!last) {
+                return 0;
+        }
 
-        dcerpc_finish_call_from_reasm(dce, pdu);
+        /*
+         * One fragment, without a trailer. frag_length has only 16 bits,
+         * and the decoder goes by the length of the buffer.
+         */
+        pdu->reasm_buf[3] |= PFC_LAST_FRAG;
+        pdu->reasm_buf[10] = 0;
+        pdu->reasm_buf[11] = 0;
+        dcerpc_finish_call(dce, pdu);
+        return 0;
+}
+
+static int dcerpc_bind_reply(struct dcerpc_context *dce,
+                             struct dcerpc_pdu *pdu, uint8_t *buf,
+                             size_t len);
+
+/* A PDU from the server: find out which call it is for */
+static int
+dcerpc_input_pdu(struct dcerpc_context *dce, uint8_t *buf, size_t len)
+{
+        uint32_t call_id = dcerpc_peek32(buf, 12);
+        struct dcerpc_pdu *pdu;
+        int rc;
+
+        for (pdu = dce->calls; pdu != NULL && pdu->sent;
+             pdu = pdu->next_call) {
+                if (pdu->call_id != call_id) {
+                        continue;
+                }
+                if (!pdu->is_bind) {
+                        return dcerpc_input_fragment(dce, pdu, buf, len);
+                }
+                rc = dcerpc_bind_reply(dce, pdu, buf, len);
+                if (rc == 0) {
+                        dcerpc_complete_call(dce, pdu, 0, NULL);
+                }
+                return rc;
+        }
+        dcerpc_set_error(dce, "DCERPC PDU type %d for call_id %u, which is "
+                         "not waiting for a reply", buf[2], call_id);
+        return -EPROTO;
+}
+
+static int64_t
+dcerpc_now(void)
+{
+        struct timespec ts;
+
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Something was sent or received: the server has dce->timeout again */
+void
+dcerpc_start_timer(struct dcerpc_context *dce)
+{
+        dce->deadline = dce->timeout &&
+                (dce->in_flight || dce->connecting != NULL) ?
+                dcerpc_now() + (int64_t)dce->timeout * 1000 : 0;
+}
+
+/* Take the first complete PDU, if there is one, out of dce->in_buf */
+static int
+dcerpc_next_pdu(struct dcerpc_context *dce, uint8_t **pdu, size_t *len)
+{
+        size_t n;
+
+        *pdu = NULL;
+        if (dce->in_len < 16) {
+                return 0;
+        }
+        n = dcerpc_peek16(dce->in_buf, 8);
+        if (dce->in_buf[0] != 5 || dce->in_buf[1] != 0 || n < 16) {
+                dcerpc_set_error(dce, "The server does not speak DCERPC");
+                return -EPROTO;
+        }
+        if (dce->in_len < n) {
+                return 0;
+        }
+        *pdu = malloc(n);
+        if (*pdu == NULL) {
+                return -ENOMEM;
+        }
+        memcpy(*pdu, dce->in_buf, n);
+        *len = n;
+        dce->in_len -= n;
+        memmove(dce->in_buf, dce->in_buf + n, dce->in_len);
+        return 0;
+}
+
+static void dcerpc_send_calls(struct dcerpc_context *dce);
+
+/* The callbacks may do anything, such as wait for another call in here */
+void
+dcerpc_transport_received(struct dcerpc_context *dce, const uint8_t *buf,
+                          size_t len)
+{
+        uint8_t *pdu;
+        size_t pdu_len = 0;
+        int rc = 0;
+
+        dcerpc_hold(dce);
+        if (len) {
+                uint8_t *n = realloc(dce->in_buf, dce->in_len + len);
+
+                if (n == NULL) {
+                        dcerpc_association_failed(dce, -ENOMEM);
+                        dcerpc_release(dce);
+                        return;
+                }
+                dce->in_buf = n;
+                memcpy(n + dce->in_len, buf, len);
+                dce->in_len += len;
+        }
+        while (dce->transport != NULL) {
+                rc = dcerpc_next_pdu(dce, &pdu, &pdu_len);
+                if (rc == 0 && pdu == NULL) {
+                        break;
+                }
+                if (rc == 0) {
+                        rc = dcerpc_input_pdu(dce, pdu, pdu_len);
+                }
+                free(pdu);
+                if (rc) {
+                        dcerpc_association_failed(dce, rc);
+                }
+        }
+        if (dce->transport != NULL && dce->in_flight == 0 && dce->in_len) {
+                dcerpc_set_error(dce, "DCERPC %zu bytes after the last "
+                                 "reply", dce->in_len);
+                dcerpc_association_failed(dce, -EPROTO);
+        }
+        if (dce->transport != NULL) {
+                dcerpc_start_timer(dce);
+                dcerpc_send_calls(dce);
+        }
+        if (dce->transport != NULL && dce->in_flight) {
+                rc = dce->ops->recv_more(dce->transport);
+                if (rc) {
+                        dcerpc_association_failed(dce, rc);
+                }
+        }
+        dcerpc_release(dce);
 }
 
 /*
@@ -3177,21 +2862,23 @@ dcerpc_fixup_request_hdr(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
 
 /*
  * Split the single encoded REQUEST in buf into fragments of at most
- * max_frag bytes, stored back to back in pdu->frag_buf. Stub data in all
+ * max_frag bytes, stored back to back in *out, malloc()ed. Stub data in all
  * but the last fragment is a multiple of 8 bytes.
  */
 static int
 dcerpc_fragment_request(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
-                        const uint8_t *buf, size_t len, size_t max_frag)
+                        const uint8_t *buf, size_t len, size_t max_frag,
+                        uint8_t **out, size_t *out_len)
 {
+        uint8_t *frags;
         const uint8_t *stub = buf + 24;
         size_t stub_len = len - 24;
         size_t max_stub = (max_frag - 24) & ~(size_t)7;
         size_t nfrags, off, o = 0;
 
         nfrags = (stub_len + max_stub - 1) / max_stub;
-        pdu->frag_buf = malloc(stub_len + nfrags * 24);
-        if (pdu->frag_buf == NULL) {
+        frags = malloc(stub_len + nfrags * 24);
+        if (frags == NULL) {
                 dcerpc_set_error(dce, "Failed to allocate request "
                                  "fragments");
                 return -1;
@@ -3209,41 +2896,48 @@ dcerpc_fragment_request(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
                 if (off + chunk == stub_len) {
                         pfc |= PFC_LAST_FRAG;
                 }
-                memcpy(pdu->frag_buf + o, buf, 24);
-                memcpy(pdu->frag_buf + o + 24, stub + off, chunk);
-                if (dcerpc_fixup_request_hdr(dce, pdu, pdu->frag_buf + o,
+                memcpy(frags + o, buf, 24);
+                memcpy(frags + o + 24, stub + off, chunk);
+                if (dcerpc_fixup_request_hdr(dce, pdu, frags + o,
                                              24 + chunk, pfc,
                                              (uint32_t)(stub_len - off))) {
+                        free(frags);
                         return -1;
                 }
                 o += 24 + chunk;
                 off += chunk;
         }
-        pdu->frag_len = o;
-        pdu->frag_pos = 0;
+        *out = frags;
+        *out_len = o;
         return 0;
 }
 
 /*
  * Split an encoded REQUEST (24-byte header then stub, in buf) into the
- * fragments of a schannel context, each signed or sealed: header, a
- * chunk of the stub padded to DCE_AUTH_PAD_ALIGN, the sec_trailer and
- * the token. With header signing the signature covers the fragment up
- * to the end of its sec_trailer, else the stub and its padding; sealing
- * covers the stub and padding. Every fragment takes the channel's next
- * sequence number, in the order they are sent.
+ * fragments of a context with RPC-level security, each signed or sealed:
+ * header, a chunk of the stub padded to DCE_AUTH_PAD_ALIGN, the
+ * sec_trailer and the token (see dcerpc_auth_protect()). Every fragment
+ * takes the next sequence number, in the order they are sent.
  */
 static int
 dcerpc_fragment_request_auth(struct dcerpc_context *dce,
                              struct dcerpc_pdu *pdu, const uint8_t *buf,
-                             size_t len, size_t max_frag)
+                             size_t len, size_t max_frag,
+                             uint8_t **out, size_t *out_len)
 {
+        uint8_t *frags;
         const uint8_t *stub = buf + 24;
         size_t stub_len = len - 24;
-        size_t overhead = 24 + DCE_SEC_TRAILER_LEN + DCERPC_SCHANNEL_TOKEN_LEN;
-        size_t max_stub, nfrags, off = 0, o = 0;
         int seal = dce->auth_level == DCERPC_AUTH_LEVEL_PRIVACY;
+        size_t token_len = dcerpc_auth_token_len(dce, seal);
+        size_t overhead = 24 + DCE_SEC_TRAILER_LEN + token_len;
+        size_t max_stub, nfrags, off = 0, o = 0;
 
+        if (token_len == 0) {
+                dcerpc_set_error(dce, "DCERPC security context is not "
+                                 "established");
+                return -1;
+        }
         if (max_frag < overhead + DCE_AUTH_PAD_ALIGN) {
                 dcerpc_set_error(dce, "DCERPC fragment size %zu too small "
                                  "for an auth trailer", max_frag);
@@ -3252,15 +2946,15 @@ dcerpc_fragment_request_auth(struct dcerpc_context *dce,
         /* Fragments before the last need no padding */
         max_stub = (max_frag - overhead) & ~(size_t)(DCE_AUTH_PAD_ALIGN - 1);
         nfrags = stub_len ? (stub_len + max_stub - 1) / max_stub : 1;
-        pdu->frag_buf = malloc(stub_len + nfrags * (overhead +
+        frags = malloc(stub_len + nfrags * (overhead +
                                                      DCE_AUTH_PAD_ALIGN));
-        if (pdu->frag_buf == NULL) {
+        if (frags == NULL) {
                 dcerpc_set_error(dce, "Failed to allocate request "
                                  "fragments");
                 return -1;
         }
         do {
-                uint8_t *frag = pdu->frag_buf + o;
+                uint8_t *frag = frags + o;
                 size_t chunk = stub_len - off;
                 size_t pad, flen, tr;
                 uint8_t pfc = 0;
@@ -3278,139 +2972,158 @@ dcerpc_fragment_request_auth(struct dcerpc_context *dce,
                 pad = (DCE_AUTH_PAD_ALIGN - (chunk % DCE_AUTH_PAD_ALIGN)) %
                       DCE_AUTH_PAD_ALIGN;
                 tr = 24 + chunk + pad;
-                flen = tr + DCE_SEC_TRAILER_LEN + DCERPC_SCHANNEL_TOKEN_LEN;
+                flen = tr + DCE_SEC_TRAILER_LEN + token_len;
 
                 memcpy(frag, buf, 24);
                 memcpy(frag + 24, stub + off, chunk);
                 memset(frag + 24 + chunk, 0, pad);
                 if (dcerpc_fixup_request_hdr(dce, pdu, frag, flen, pfc,
                                              (uint32_t)(stub_len - off))) {
-                        return -1;
+                        goto fail;
                 }
                 iov = (struct dcerpc_iovec){
                         .buf = frag,
                         .offset = 10,
                         .max_offset = flen,
                 };
-                if (dcerpc_set_uint16(dce, pdu, &iov,
-                                      DCERPC_SCHANNEL_TOKEN_LEN)) {
-                        return -1;
+                if (dcerpc_set_uint16(dce, pdu, &iov, (uint16_t)token_len)) {
+                        goto fail;
                 }
-                frag[tr] = DCERPC_AUTH_TYPE_SCHANNEL;
+                frag[tr] = dcerpc_auth_type(dce);
                 frag[tr + 1] = dce->auth_level;
                 frag[tr + 2] = (uint8_t)pad;
                 frag[tr + 3] = 0;
                 iov.offset = tr + 4;
                 if (dcerpc_set_uint32(dce, pdu, &iov, DCE_AUTH_CONTEXT_ID)) {
-                        return -1;
+                        goto fail;
                 }
-                if (dcerpc_schannel_protect(dce->sch, seal,
-                                            frag + 24, chunk + pad,
-                                            dce->header_sign ? frag :
-                                            frag + 24,
-                                            dce->header_sign ?
-                                            tr + DCE_SEC_TRAILER_LEN :
-                                            chunk + pad,
-                                            NULL,
-                                            frag + tr +
-                                            DCE_SEC_TRAILER_LEN)) {
-                        dcerpc_set_error(dce, "DCERPC schannel could not "
-                                         "protect the request");
-                        return -1;
+                if (dcerpc_auth_protect(dce, seal, frag, chunk + pad,
+                                        token_len)) {
+                        goto fail;
                 }
-                pdu->awaiting_verifier = 1;
                 o += flen;
                 off += chunk;
         } while (off < stub_len);
-        pdu->frag_len = o;
-        pdu->frag_pos = 0;
+        *out = frags;
+        *out_len = o;
         return 0;
-}
 
-static int dcerpc_send_request_frag(struct dcerpc_context *dce,
-                                    struct dcerpc_pdu *pdu);
-
-static void
-dcerpc_frag_write_cb(struct smb2_context *smb2 _U_, int status,
-                     void *command_data, void *private_data)
-{
-        struct dcerpc_pdu *pdu = private_data;
-        struct dcerpc_context *dce = pdu->dce;
-        struct smb2_write_reply *rep = command_data;
-        int rc;
-
-        if (pdu->pending.orphaned) {
-                dcerpc_free_pdu(NULL, pdu);
-                return;
-        }
-        if (status != SMB2_STATUS_SUCCESS) {
-                dcerpc_set_error(dce, "DCERPC fragment WRITE failed "
-                                 "(0x%08x) %s", status, nterror_to_str(status));
-                dcerpc_send_pdu_cb_and_free(dce, pdu,
-                                            -nterror_to_errno(status), NULL);
-                return;
-        }
-        if (rep == NULL || rep->count != pdu->write_length) {
-                dcerpc_set_error(dce, "Incomplete DCERPC fragment WRITE");
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EIO, NULL);
-                return;
-        }
-        pdu->frag_pos += rep->count;
-        rc = dcerpc_send_request_frag(dce, pdu);
-        if (rc) {
-                dcerpc_send_pdu_cb_and_free(dce, pdu, rc, NULL);
-        }
+ fail:
+        free(frags);
+        return -1;
 }
 
 /*
- * Send the fragment at frag_pos: WRITE if more follow (continuing from
- * dcerpc_frag_write_cb), TRANSCEIVE for the last one.
+ * Whether several calls can be in flight. The server must have agreed to
+ * it. Schannel numbers requests and replies in one sequence, so there it
+ * must be known which comes next.
  */
 static int
-dcerpc_send_request_frag(struct dcerpc_context *dce, struct dcerpc_pdu *pdu)
+dcerpc_is_multiplexed(const struct dcerpc_context *dce)
 {
-        uint8_t *frag = pdu->frag_buf + pdu->frag_pos;
-        uint16_t flen = frag[8] | (frag[9] << 8);
-        struct smb2_pdu *smb2_pdu;
+        return dce->multiplex && dce->sch == NULL;
+}
 
-        if (!(pdu->hdr.packed_drep[0] & DCERPC_DR_LITTLE_ENDIAN)) {
-                flen = (frag[8] << 8) | frag[9];
+/* All of pdu's request as it goes on the wire: fragments, back to back */
+static int
+dcerpc_wire_request(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
+                    uint8_t **out, size_t *out_len)
+{
+        size_t max_frag = dce->max_xmit_frag;
+
+        if (!pdu->is_bind && dcerpc_auth_type(dce)) {
+                return dcerpc_fragment_request_auth(dce, pdu, pdu->req_buf,
+                                                    pdu->req_len, max_frag,
+                                                    out, out_len);
         }
-
-        if (frag[3] & PFC_LAST_FRAG) {
-                struct smb2_ioctl_request req;
-
-                memset(&req, 0, sizeof(req));
-                req.ctl_code = SMB2_FSCTL_PIPE_TRANSCEIVE;
-                memcpy(req.file_id, dce->file_id, SMB2_FD_SIZE);
-                req.input_count = flen;
-                req.input = frag;
-                req.flags = SMB2_0_IOCTL_IS_FSCTL;
-                smb2_pdu = smb2_cmd_ioctl_async(dce->smb2, &req,
-                                                dcerpc_call_cb, pdu);
-        } else {
-                struct smb2_write_request req;
-
-                memset(&req, 0, sizeof(req));
-                memcpy(req.file_id, dce->file_id, SMB2_FD_SIZE);
-                pdu->write_length = flen;
-                req.length = flen;
-                req.buf = frag;
-                smb2_pdu = smb2_cmd_write_async(dce->smb2, &req, 0,
-                                                dcerpc_frag_write_cb, pdu);
+        if (!pdu->is_bind && pdu->req_len > max_frag) {
+                return dcerpc_fragment_request(dce, pdu, pdu->req_buf,
+                                               pdu->req_len, max_frag, out,
+                                               out_len);
         }
-        if (smb2_pdu == NULL) {
-                if (pdu->awaiting_verifier) {
-                        dce->pipe_failed = 1;
-                }
-                return -ENOMEM;
+        /* fits in one fragment: send the encoded buffer itself */
+        if (!pdu->is_bind &&
+            dcerpc_fixup_request_hdr(dce, pdu, pdu->req_buf, pdu->req_len,
+                                     PFC_FIRST_FRAG | PFC_LAST_FRAG,
+                                     (uint32_t)(pdu->req_len - 24))) {
+                return -1;
         }
-        smb2_queue_pdu(dce->smb2, smb2_pdu);
+        *out = pdu->req_buf;
+        *out_len = pdu->req_len;
+        pdu->req_buf = NULL;
         return 0;
 }
 
 /*
- * Issue an async DCE/RPC request (FSCTL_PIPE_TRANSCEIVE).
+ * Send the calls that can be sent. The fragments of a call are protected
+ * here and not before, as that takes sequence numbers. A transport may
+ * find out while sending that it failed: then the calls are gone after
+ * send(), and so is dce->transport.
+ */
+static void
+dcerpc_send_calls(struct dcerpc_context *dce)
+{
+        struct dcerpc_pdu *pdu;
+        uint8_t *frags;
+        size_t len, off, flen;
+        int rc = 0;
+
+        dcerpc_hold(dce);
+        while (dce->transport != NULL &&
+               (dce->in_flight == 0 || dcerpc_is_multiplexed(dce))) {
+                for (pdu = dce->calls; pdu != NULL && pdu->sent;
+                     pdu = pdu->next_call) {
+                }
+                if (pdu == NULL) {
+                        break;
+                }
+                frags = NULL;
+                pdu->sent = 1;
+                dce->in_flight++;
+                if (dcerpc_wire_request(dce, pdu, &frags, &len)) {
+                        dcerpc_association_failed(dce, -EIO);
+                        break;
+                }
+                for (off = 0; rc == 0 && off < len && dce->transport != NULL;
+                     off += flen) {
+                        int flags = 0;
+
+                        flen = dcerpc_peek16(frags + off, 8);
+                        if (off + flen == len &&
+                            !dcerpc_is_multiplexed(dce)) {
+                                flags = DCERPC_SEND_ALONE;
+                        }
+                        rc = dce->ops->send(dce->transport, frags + off,
+                                            flen, flags);
+                }
+                free(frags);
+                if (rc == 0 && dce->transport != NULL) {
+                        dcerpc_start_timer(dce);
+                        rc = dce->ops->recv_more(dce->transport);
+                }
+                if (rc && dce->transport != NULL) {
+                        dcerpc_set_error(dce, "Failed to send a DCERPC "
+                                         "request");
+                        dcerpc_association_failed(dce, rc);
+                }
+        }
+        dcerpc_release(dce);
+}
+
+/* Queue a call, and send it unless it has to wait */
+static void
+dcerpc_add_call(struct dcerpc_context *dce, struct dcerpc_pdu *pdu)
+{
+        struct dcerpc_pdu **pp;
+
+        for (pp = &dce->calls; *pp; pp = &(*pp)->next_call) {
+        }
+        *pp = pdu;
+        dcerpc_send_calls(dce);
+}
+
+/*
+ * Issue an async DCE/RPC request.
  *
  * Reply memory ownership (success path)
  * -------------------------------------
@@ -3437,76 +3150,40 @@ dcerpc_call_async(struct dcerpc_context *dce,
 {
         struct dcerpc_pdu *pdu = NULL;
         struct dcerpc_iovec iov = {0};
-        size_t max_frag, len;
 
-        if (dce->pipe_failed) {
-                dcerpc_set_error(dce, "Schannel exchange failed; open a new RPC association");
-                return -EIO;
-        }
         if (dce->destroying) {
                 return -ECANCELED;
         }
-        if (dcerpc_need_smb2(dce)) {
+        if (dce->association_error) {
+                dcerpc_set_error(dce, "RPC association failed; open a new "
+                                 "one");
+                return -EIO;
+        }
+        if (dce->ops == NULL && dce->connecting == NULL &&
+            dcerpc_need_smb2(dce)) {
                 return -EINVAL;
+        }
+        if (dce->transport == NULL || dce->max_xmit_frag == 0) {
+                dcerpc_set_error(dce, "DCERPC is not connected yet");
+                return -ENOTCONN;
         }
 
         pdu = dcerpc_encode_request(dce, opnum, req_coder, req, &iov);
         if (pdu == NULL) {
                 return -1;
         }
-        len = iov.offset;
         if (dce->stub_cb) {
-                dce->stub_cb(dce, 0, iov.buf + 24, len - 24,
+                dce->stub_cb(dce, 0, iov.buf + 24, iov.offset - 24,
                              dce->stub_cb_data);
         }
 
+        pdu->req_buf = iov.buf;
+        pdu->req_len = iov.offset;
         pdu->coder = rep_coder;
         pdu->decode_size = decode_size;
         pdu->cb = cb;
         pdu->cb_data = cb_data;
-
-        max_frag = dce->max_xmit_frag ? dce->max_xmit_frag
-                                      : DCE_DEFAULT_XMIT_FRAG;
-        if (max_frag < 24 + 8) {
-                max_frag = DCE_DEFAULT_XMIT_FRAG;
-        }
-        if (dce->sch != NULL) {
-                if (dcerpc_fragment_request_auth(dce, pdu, iov.buf, len,
-                                                 max_frag)) {
-                        if (pdu->awaiting_verifier) {
-                                dce->pipe_failed = 1;
-                        }
-                        dcerpc_free_iovec(&iov);
-                        dcerpc_free_pdu(dce, pdu);
-                        return -1;
-                }
-        } else if (len <= max_frag) {
-                /* fits in one fragment: send the encoded buffer itself */
-                pdu->frag_buf = iov.buf;
-                iov.buf = NULL;
-                if (dcerpc_fixup_request_hdr(dce, pdu, pdu->frag_buf, len,
-                                             PFC_FIRST_FRAG | PFC_LAST_FRAG,
-                                             (uint32_t)(len - 24))) {
-                        dcerpc_free_pdu(dce, pdu);
-                        return -1;
-                }
-                pdu->frag_len = len;
-                pdu->frag_pos = 0;
-        } else if (dcerpc_fragment_request(dce, pdu, iov.buf, len,
-                                           max_frag)) {
-                dcerpc_free_iovec(&iov);
-                dcerpc_free_pdu(dce, pdu);
-                return -1;
-        }
-        dcerpc_free_iovec(&iov);
-
-        /* Queueing may complete the call inline. */
-        dcerpc_track(dce, &pdu->pending, cb, cb_data);
-        if (dcerpc_send_request_frag(dce, pdu)) {
-                dcerpc_untrack(dce, &pdu->pending);
-                dcerpc_free_pdu(dce, pdu);
-                return -ENOMEM;
-        }
+        dcerpc_add_call(dce, pdu);
         return 0;
 }
 
@@ -3526,25 +3203,25 @@ struct dcerpc_sync_cb_data {
 };
 
 static int
-dcerpc_wait_for_reply(struct smb2_context *smb2, struct dcerpc_sync_cb_data *cb_data)
+dcerpc_wait_for_reply(struct dcerpc_context *dce, struct dcerpc_sync_cb_data *cb_data)
 {
         while (!cb_data->is_finished) {
                 struct pollfd pfd;
 
                 memset(&pfd, 0, sizeof(pfd));
-                pfd.fd = smb2_get_fd(smb2);
-                pfd.events = smb2_which_events(smb2);
+                pfd.fd = dcerpc_get_fd(dce);
+                pfd.events = dcerpc_which_events(dce);
 
                 if (poll(&pfd, 1, 1000) < 0) {
-                        smb2_set_error(smb2, "Poll failed");
+                        dcerpc_set_error(dce, "Poll failed");
                         return -1;
                 }
                 /*
-                 * Service even when idle: libsmb2 only times out PDUs
-                 * from smb2_service(), so a server that never answers
-                 * would otherwise keep us here for ever.
+                 * Service even when idle: requests are only timed out
+                 * from there, so a server that never answers would
+                 * otherwise keep us here for ever.
                  */
-                if (smb2_service(smb2, pfd.revents) < 0) {
+                if (dcerpc_service(dce, pfd.revents) < 0) {
                         /*
                          * Our reply was processed before the error, as
                          * lib/sync.c: the call completed, so return it.
@@ -3552,15 +3229,20 @@ dcerpc_wait_for_reply(struct smb2_context *smb2, struct dcerpc_sync_cb_data *cb_
                         if (cb_data->is_finished) {
                                 break;
                         }
-                        smb2_set_error(smb2, "smb2_service failed with : "
-                                       "%s\n", smb2_get_error(smb2));
+#ifdef HAVE_LIBSMB2
+                        if (dce->smb2) {
+                                dcerpc_set_error(dce, "smb2_service failed "
+                                                 "with : %s\n",
+                                                 smb2_get_error(dce->smb2));
+                        }
+#endif
                         return -1;
                 }
         }
         return 0;
 }
 
-static void
+void
 dcerpc_call_sync_cb(struct dcerpc_context *dce, int status,
                     void *command_data, void *cb_data)
 {
@@ -3598,13 +3280,44 @@ dcerpc_abandon_sync(struct dcerpc_context *dce,
         scb->abandoned = 1;
 }
 
+struct dcerpc_sync_cb_data *
+dcerpc_sync_create(struct dcerpc_context *dce)
+{
+        struct dcerpc_sync_cb_data *scb = calloc(1, sizeof(*scb));
+
+        if (scb == NULL) {
+                dcerpc_set_error(dce, "Failed to allocate sync_cb_data");
+        }
+        return scb;
+}
+
+/*
+ * Wait for dcerpc_connect_*_async(), which was given dcerpc_call_sync_cb()
+ * and scb, and returned rc. This frees scb.
+ */
+int
+dcerpc_sync_connect(struct dcerpc_context *dce,
+                    struct dcerpc_sync_cb_data *scb, int rc)
+{
+        if (rc) {
+                free(scb);
+                return rc;
+        }
+        if (dcerpc_wait_for_reply(dce, scb) < 0) {
+                dcerpc_abandon_sync(dce, scb);
+                return -EIO;
+        }
+        rc = scb->status;
+        free(scb);
+        return rc;
+}
+
 void *
 dcerpc_call(struct dcerpc_context *dce,
             int opnum,
             dcerpc_coder req_coder, void *req,
             dcerpc_coder rep_coder, int decode_size)
 {
-        struct smb2_context *smb2;
         struct dcerpc_sync_cb_data *scb;
         void *rep = NULL;
         int rc;
@@ -3612,15 +3325,10 @@ dcerpc_call(struct dcerpc_context *dce,
         if (dce == NULL) {
                 return NULL;
         }
-        smb2 = dcerpc_get_smb2_context(dce);
-        if (smb2 == NULL) {
-                dcerpc_need_smb2(dce);
-                return NULL;
-        }
 
         scb = calloc(1, sizeof(*scb));
         if (scb == NULL) {
-                smb2_set_error(smb2, "Failed to allocate sync_cb_data");
+                dcerpc_set_error(dce, "Failed to allocate sync_cb_data");
                 return NULL;
         }
 
@@ -3631,12 +3339,12 @@ dcerpc_call(struct dcerpc_context *dce,
                 return NULL;
         }
 
-        if (dcerpc_wait_for_reply(smb2, scb) < 0) {
+        if (dcerpc_wait_for_reply(dce, scb) < 0) {
                 dcerpc_abandon_sync(dce, scb);
                 return NULL;
         }
 
-        if (scb->status != (int)SMB2_STATUS_SUCCESS) {
+        if (scb->status != 0) {
                 /* Reply root may still be present on some error paths. */
                 if (scb->ptr != NULL) {
                         dcerpc_free_data(dce, scb->ptr);
@@ -3650,157 +3358,64 @@ dcerpc_call(struct dcerpc_context *dce,
         return rep;
 }
 
-/*
- * Synchronous open+bind of a DCE/RPC named pipe (wraps
- * dcerpc_connect_context_async + event wait).
- *
- * Returns 0 on success. On failure returns non-zero; check
- * dcerpc_get_error() / smb2_get_error().
- */
-int
-dcerpc_connect_context(struct dcerpc_context *dce, const char *path,
-                       p_syntax_id_t *syntax)
-{
-        struct smb2_context *smb2;
-        struct dcerpc_sync_cb_data *scb;
-        int rc;
-
-        if (dce == NULL) {
-                return -1;
-        }
-        smb2 = dcerpc_get_smb2_context(dce);
-        if (smb2 == NULL) {
-                return dcerpc_need_smb2(dce);
-        }
-
-        scb = calloc(1, sizeof(*scb));
-        if (scb == NULL) {
-                smb2_set_error(smb2, "Failed to allocate sync_cb_data");
-                return -ENOMEM;
-        }
-
-        rc = dcerpc_connect_context_async(dce, path, syntax,
-                                          dcerpc_call_sync_cb, scb);
-        if (rc != 0) {
-                free(scb);
-                return rc;
-        }
-
-        if (dcerpc_wait_for_reply(smb2, scb) < 0) {
-                dcerpc_abandon_sync(dce, scb);
-                return -1;
-        }
-
-        rc = scb->status;
-        free(scb);
-
-        if (rc != (int)SMB2_STATUS_SUCCESS) {
-                return rc ? rc : -1;
-        }
-
-        return 0;
-}
-
-static void
-dcerpc_bind_cb(struct dcerpc_context *dce, int status,
-               void *command_data, void *cb_data)
-{
-        struct dcerpc_cb_data *data = cb_data;
-
-        if (status != SMB2_STATUS_SUCCESS) {
-                data->cb(dce, status, NULL, data->cb_data);
-                free(data);
-                return;
-        }
-
-        data->cb(dce, 0, NULL, data->cb_data);
-        free(data);
-}
-
 static int dcerpc_bind_ack_auth(struct dcerpc_context *dce,
                                 struct dcerpc_pdu *pdu, const uint8_t *buf,
                                 size_t len, size_t body_end);
 
-static void
-smb2_bind_cb(struct smb2_context *smb2, int status,
-             void *command_data, void *private_data)
+/*
+ * The reply to a BIND, a PDU of len bytes. Returns 0 if we are bound, or
+ * -errno.
+ */
+static int
+dcerpc_bind_reply(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
+                  uint8_t *buf, size_t len)
 {
-        struct dcerpc_pdu *pdu = private_data;
-        struct dcerpc_context *dce = pdu->dce;
         struct dcerpc_iovec iov _U_;
-        struct smb2_ioctl_reply *rep = command_data;
         p_syntax_id_t *offered[2];
         int offered_id[2];
         int n_offered;
         int i;
 
-        if (pdu->pending.orphaned) {
-                dcerpc_free_ioctl_output(smb2, status, rep);
-                dcerpc_free_pdu(NULL, pdu);
-                return;
-        }
-
         pdu->direction = DCERPC_DECODE;
 
-        if (status != SMB2_STATUS_SUCCESS) {
-                dcerpc_free_ioctl_output(smb2, status, rep);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -nterror_to_errno(status), NULL);
-                return;
+        if (len >= 18 && buf[2] == PDU_TYPE_BIND_NAK) {
+                unsigned reason = (buf[4] & DCERPC_DR_LITTLE_ENDIAN) ?
+                        buf[16] | (buf[17] << 8) : (buf[16] << 8) | buf[17];
+
+                /* The reasons a client can do something about */
+                dcerpc_set_error(dce, "DCERPC BIND refused, reason %u%s",
+                                 reason,
+                                 reason == 8 ? " (authentication type not "
+                                 "recognized)" :
+                                 reason == 9 ? " (invalid checksum)" : "");
+                return -EACCES;
         }
 
         iov = (struct dcerpc_iovec){
-                .buf = rep->output,
-                .max_offset = rep->output_count,
+                .buf = buf,
+                .max_offset = len,
         };
         if (dcerpc_pdu_coder(dce, pdu, &iov, PDU_TYPE_BIND_ACK)) {
-                smb2_free_data(dce->smb2, rep->output);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
-        }
-        if (dce->sch != NULL &&
-            (pdu->hdr.frag_length != rep->output_count ||
-             dcerpc_bind_ack_auth(dce, pdu, rep->output, rep->output_count,
-                                  iov.offset))) {
-                smb2_free_data(dce->smb2, rep->output);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
-        }
-        smb2_free_data(dce->smb2, rep->output);
-
-        if (pdu->hdr.call_id != pdu->call_id) {
-                dcerpc_set_error(dce, "DCERPC BIND_ACK call_id %u, "
-                                 "expected %u", pdu->hdr.call_id,
-                                 pdu->call_id);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
-        }
-        /* The BIND_ACK is all of the reply, as dce_unfragment_iov() */
-        if (pdu->hdr.frag_length != rep->output_count) {
-                dcerpc_set_error(dce, "DCERPC BIND_ACK of %u bytes in a "
-                                 "%u byte reply", pdu->hdr.frag_length,
-                                 rep->output_count);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
+                return -EINVAL;
         }
 
         if (pdu->bind_ack.num_results < 1) {
-                smb2_set_error(smb2, "No results in BIND ACK");
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
+                dcerpc_set_error(dce, "No results in BIND ACK");
+                return -EINVAL;
         }
         /*
          * One result per context offered, in the order offered (see
-         * dcerpc_bind_async(): context 0 is NDR32 and context 1 NDR64,
+         * dcerpc_bind(): context 0 is NDR32 and context 1 NDR64,
          * either or both). An accepted one must name the transfer syntax
          * its context offered; take its context id from what we offered,
          * never from the position alone.
          */
         n_offered = 0;
-        if (smb2_get_ndr(smb2) == 0 || smb2_get_ndr(smb2) == 1) {
+        if (dce->ndr == 0 || dce->ndr == 1) {
                 offered_id[n_offered] = 0;
                 offered[n_offered++] = &ndr32_syntax;
         }
-        if (smb2_get_ndr(smb2) == 0 || smb2_get_ndr(smb2) == 2) {
+        if (dce->ndr == 0 || dce->ndr == 2) {
                 offered_id[n_offered] = 1;
                 offered[n_offered++] = &ndr64_syntax;
         }
@@ -3808,8 +3423,7 @@ smb2_bind_cb(struct smb2_context *smb2, int status,
                 dcerpc_set_error(dce, "DCERPC BIND_ACK has %u results for "
                                  "%d contexts", pdu->bind_ack.num_results,
                                  n_offered);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
+                return -EINVAL;
         }
         for (i = 0; i < n_offered; i++) {
                 struct dcerpc_bind_context_results *res =
@@ -3826,17 +3440,14 @@ smb2_bind_cb(struct smb2_context *smb2, int status,
                         dcerpc_set_error(dce, "DCERPC BIND_ACK accepted "
                                          "a transfer syntax context %d "
                                          "did not offer", offered_id[i]);
-                        dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL,
-                                                    NULL);
-                        return;
+                        return -EINVAL;
                 }
                 dce->tctx_id = offered_id[i];
                 break;
         }
         if (i == n_offered) {
-                smb2_set_error(smb2, "Bind rejected all contexts");
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
+                dcerpc_set_error(dce, "Bind rejected all contexts");
+                return -EINVAL;
         }
         /*
          * C706 12.6.4.4: every implementation accepts fragments of at
@@ -3847,78 +3458,57 @@ smb2_bind_cb(struct smb2_context *smb2, int status,
                 dcerpc_set_error(dce, "DCERPC BIND_ACK max_recv_frag %u is "
                                  "below %d", pdu->bind_ack.max_recv_frag,
                                  DCE_MIN_FRAG);
-                dcerpc_send_pdu_cb_and_free(dce, pdu, -EINVAL, NULL);
-                return;
+                return -EINVAL;
         }
+        if (dcerpc_auth_type(dce) &&
+            dcerpc_bind_ack_auth(dce, pdu, buf, len, iov.offset)) {
+                return -EACCES;
+        }
+        dce->multiplex = (pdu->hdr.pfc_flags & PFC_CONC_MPX) != 0;
         dce->max_xmit_frag = pdu->bind_ack.max_recv_frag;
-
-        dcerpc_send_pdu_cb_and_free(dce, pdu, 0, NULL);
+        return 0;
 }
+
 /*
- * The auth trailer of an authenticated BIND, after its body: padding to
- * 4, the sec_trailer, and an NL_AUTH_MESSAGE NEGOTIATE_REQUEST naming
- * the domain and machine account the secure channel belongs to. Then
+ * The auth trailer at the end of a BIND or AUTH3, after its body: padding
+ * to 4, the sec_trailer, and the token of the security provider. Then
  * frag_length and auth_length are set to match.
  */
 static int
-dcerpc_bind_auth(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
-                 struct dcerpc_iovec *iov)
+dcerpc_add_auth_trailer(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
+                        struct dcerpc_iovec *iov, const uint8_t *token,
+                        size_t token_len)
 {
-        static const uint32_t nl_flags = NL_FLAG_OEM_NETBIOS_DOMAIN_NAME |
-                NL_FLAG_OEM_NETBIOS_COMPUTER_NAME;
-        const char *names[2] = { dce->auth_domain, dce->auth_computer };
-        size_t auth_len = 8;
-        size_t end;
+        size_t end, i;
         uint8_t pad;
-        int i, n;
 
-        for (n = 0; n < 2; n++) {
-                auth_len += strlen(names[n]) + 1;
-        }
         pad = (uint8_t)((4 - (iov->offset & 3)) & 3);
+        end = iov->offset + pad + DCE_SEC_TRAILER_LEN + token_len;
+        if (end > UINT16_MAX) {
+                dcerpc_set_error(dce, "DCERPC auth token of %zu bytes is too "
+                                 "long", token_len);
+                return -1;
+        }
         for (i = 0; i < pad; i++) {
                 if (dcerpc_set_uint8(dce, iov, 0)) {
                         return -1;
                 }
         }
-        if (dcerpc_set_uint8(dce, iov, DCERPC_AUTH_TYPE_SCHANNEL) ||
+        if (dcerpc_set_uint8(dce, iov, dcerpc_auth_type(dce)) ||
             dcerpc_set_uint8(dce, iov, dce->auth_level) ||
             dcerpc_set_uint8(dce, iov, pad) ||
             dcerpc_set_uint8(dce, iov, 0) ||
             dcerpc_set_uint32(dce, pdu, iov, DCE_AUTH_CONTEXT_ID)) {
                 return -1;
         }
-        /* NL_AUTH_MESSAGE is little-endian whatever the PDU's order */
-        for (i = 0; i < 4; i++) {
-                if (dcerpc_set_uint8(dce, iov,
-                                     (uint8_t)(NL_NEGOTIATE_REQUEST >>
-                                               (8 * i)))) {
+        for (i = 0; i < token_len; i++) {
+                if (dcerpc_set_uint8(dce, iov, token[i])) {
                         return -1;
                 }
-        }
-        for (i = 0; i < 4; i++) {
-                if (dcerpc_set_uint8(dce, iov,
-                                     (uint8_t)(nl_flags >> (8 * i)))) {
-                        return -1;
-                }
-        }
-        for (n = 0; n < 2; n++) {
-                const char *c = names[n];
-
-                do {
-                        if (dcerpc_set_uint8(dce, iov, (uint8_t)*c)) {
-                                return -1;
-                        }
-                } while (*c++ != '\0');
-        }
-        end = iov->offset;
-        if (end > UINT16_MAX) {
-                dcerpc_set_error(dce, "DCERPC BIND with auth too long");
-                return -1;
         }
         iov->offset = 8;
         if (dcerpc_set_uint16(dce, pdu, iov, (uint16_t)end) ||
-            dcerpc_set_uint16(dce, pdu, iov, (uint16_t)auth_len)) {
+            dcerpc_set_uint16(dce, pdu, iov, (uint16_t)token_len)) {
                 return -1;
         }
         iov->offset = end;
@@ -3926,10 +3516,106 @@ dcerpc_bind_auth(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
 }
 
 /*
+ * The token of a schannel BIND: an NL_AUTH_MESSAGE NEGOTIATE_REQUEST
+ * naming the domain and machine account the secure channel belongs to.
+ * It is little-endian whatever the PDU's order. The caller frees it.
+ */
+static uint8_t *
+dcerpc_schannel_bind_token(struct dcerpc_context *dce, size_t *len)
+{
+        size_t dlen = strlen(dce->auth_domain) + 1;
+        size_t clen = strlen(dce->auth_computer) + 1;
+        uint8_t *token;
+
+        token = calloc(1, 8 + dlen + clen);
+        if (token == NULL) {
+                return NULL;
+        }
+        token[0] = NL_NEGOTIATE_REQUEST;
+        token[4] = NL_FLAG_OEM_NETBIOS_DOMAIN_NAME |
+                NL_FLAG_OEM_NETBIOS_COMPUTER_NAME;
+        memcpy(token + 8, dce->auth_domain, dlen);
+        memcpy(token + 8 + dlen, dce->auth_computer, clen);
+        *len = 8 + dlen + clen;
+        return token;
+}
+
+/* The auth trailer of an authenticated BIND */
+static int
+dcerpc_bind_auth(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
+                 struct dcerpc_iovec *iov)
+{
+        uint8_t *token = NULL;
+        size_t len = 0;
+        int rc;
+
+        if (dce->sch != NULL) {
+                token = dcerpc_schannel_bind_token(dce, &len);
+        }
+#ifdef HAVE_GSSAPI
+        else if (dcerpc_gss_step(dce->gss, NULL, 0, &token, &len) < 0) {
+                dcerpc_set_error(dce, "%s", dcerpc_gss_error(dce->gss));
+                return -1;
+        }
+#endif
+        if (token == NULL) {
+                dcerpc_set_error(dce, "No auth token for the DCERPC BIND");
+                return -1;
+        }
+        rc = dcerpc_add_auth_trailer(dce, pdu, iov, token, len);
+        free(token);
+        return rc;
+}
+
+#ifdef HAVE_GSSAPI
+/*
+ * The last leg of the Kerberos exchange, an AUTH3 ([MS-RPCE] 2.2.2.4): the
+ * header, four bytes nobody reads, and an auth trailer with token. It has
+ * no answer: a server that does not like it faults the first request.
+ */
+static int
+dcerpc_send_auth3_token(struct dcerpc_context *dce, uint32_t call_id,
+                        const uint8_t *token, size_t token_len)
+{
+        struct dcerpc_pdu *pdu;
+        struct dcerpc_iovec iov = {0};
+        int i, rc = -1;
+
+        pdu = dcerpc_allocate_pdu(dce, DCERPC_ENCODE | ENCODING_NDR |
+                                  (dcerpc_get_ndr_flavor(dce) &
+                                   DCERPC_BIG_ENDIAN), 1);
+        if (pdu == NULL) {
+                return -1;
+        }
+        pdu->hdr.rpc_vers = 5;
+        pdu->hdr.PTYPE = PDU_TYPE_AUTH3;
+        pdu->hdr.pfc_flags = PFC_FIRST_FRAG | PFC_LAST_FRAG;
+        pdu->hdr.call_id = call_id;
+        if (dcerpc_header_coder(dce, pdu, &iov, &pdu->hdr)) {
+                goto out;
+        }
+        for (i = 0; i < 4; i++) {
+                if (dcerpc_set_uint8(dce, &iov, 0)) {
+                        goto out;
+                }
+        }
+        if (dcerpc_add_auth_trailer(dce, pdu, &iov, token, token_len)) {
+                goto out;
+        }
+        rc = dce->ops->send(dce->transport, iov.buf, iov.offset, 0);
+ out:
+        dcerpc_free_iovec(&iov);
+        dcerpc_free_pdu(dce, pdu);
+        return rc;
+}
+#endif
+
+/*
  * The auth trailer of the BIND_ACK to an authenticated BIND, at the end
  * of buf (len bytes, the whole PDU); body_end is where the BIND_ACK body
  * decoded to. It must be ours (auth type, level, context id) and carry
- * an NL_AUTH_MESSAGE NEGOTIATE_RESPONSE.
+ * an NL_AUTH_MESSAGE NEGOTIATE_RESPONSE, or for Kerberos the token that
+ * proves who the server is.
  */
 static int
 dcerpc_bind_ack_auth(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
@@ -3942,17 +3628,19 @@ dcerpc_bind_ack_auth(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
 
         if (auth_len == 0) {
                 dcerpc_set_error(dce, "DCERPC BIND_ACK did not accept the "
-                                 "schannel auth");
+                                 "%s auth", dce->sch ? "schannel" :
+                                 "Kerberos");
                 return -1;
         }
-        if (auth_len < 8 || (size_t)auth_len + DCE_SEC_TRAILER_LEN > len ||
+        if ((dce->sch != NULL && auth_len < 8) ||
+            (size_t)auth_len + DCE_SEC_TRAILER_LEN > len ||
             len - auth_len - DCE_SEC_TRAILER_LEN < body_end) {
                 dcerpc_set_error(dce, "DCERPC BIND_ACK auth_length %u out "
                                  "of bounds", auth_len);
                 return -1;
         }
         t = len - auth_len - DCE_SEC_TRAILER_LEN;
-        if (buf[t] != DCERPC_AUTH_TYPE_SCHANNEL ||
+        if (buf[t] != dcerpc_auth_type(dce) ||
             buf[t + 1] != dce->auth_level ||
             buf[t + 2] != t - body_end) {
                 dcerpc_set_error(dce, "DCERPC BIND_ACK auth type %u level "
@@ -3972,6 +3660,33 @@ dcerpc_bind_ack_auth(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
                 return -1;
         }
         t += DCE_SEC_TRAILER_LEN;
+        dce->header_sign = (pdu->hdr.pfc_flags &
+                            PFC_SUPPORT_HEADER_SIGN) != 0;
+#ifdef HAVE_GSSAPI
+        if (dce->gss != NULL) {
+                uint8_t *token;
+                size_t token_len;
+                int rc;
+
+                rc = dcerpc_gss_step(dce->gss, buf + t, auth_len, &token,
+                                     &token_len);
+                if (rc < 0) {
+                        dcerpc_set_error(dce, "%s",
+                                         dcerpc_gss_error(dce->gss));
+                        return -1;
+                }
+                if (rc > 0 || token == NULL) {
+                        dcerpc_set_error(dce, "Kerberos authentication did "
+                                         "not finish with the BIND_ACK");
+                        free(token);
+                        return -1;
+                }
+                rc = dcerpc_send_auth3_token(dce, pdu->call_id, token,
+                                             token_len);
+                free(token);
+                return rc;
+        }
+#endif
         type = (uint32_t)buf[t] | ((uint32_t)buf[t + 1] << 8) |
                ((uint32_t)buf[t + 2] << 16) | ((uint32_t)buf[t + 3] << 24);
         if (type != NL_NEGOTIATE_RESPONSE) {
@@ -3979,19 +3694,13 @@ dcerpc_bind_ack_auth(struct dcerpc_context *dce, struct dcerpc_pdu *pdu,
                                  "%u is not a negotiate response", type);
                 return -1;
         }
-        dce->header_sign = (pdu->hdr.pfc_flags &
-                            PFC_SUPPORT_HEADER_SIGN) != 0;
         return 0;
 }
 
-
 static int
-dcerpc_bind_async(struct dcerpc_context *dce, dcerpc_cb cb,
-                  void *cb_data)
+dcerpc_bind(struct dcerpc_context *dce, dcerpc_cb cb, void *cb_data)
 {
         struct dcerpc_pdu *pdu;
-        struct smb2_pdu *smb2_pdu;
-        struct smb2_ioctl_request req;
         struct dcerpc_iovec iov _U_;
         struct p_cont_elem_t *pce;
 
@@ -4006,8 +3715,8 @@ dcerpc_bind_async(struct dcerpc_context *dce, dcerpc_cb cb,
         pdu->hdr.rpc_vers = 5;
         pdu->hdr.rpc_vers_minor = 0;
         pdu->hdr.PTYPE = PDU_TYPE_BIND;
-        pdu->hdr.pfc_flags = PFC_FIRST_FRAG | PFC_LAST_FRAG;
-        if (dce->sch != NULL) {
+        pdu->hdr.pfc_flags = PFC_FIRST_FRAG | PFC_LAST_FRAG | PFC_CONC_MPX;
+        if (dcerpc_auth_type(dce)) {
                 pdu->hdr.pfc_flags |= PFC_SUPPORT_HEADER_SIGN;
         }
         pdu->hdr.call_id = dce->call_id++;
@@ -4017,7 +3726,7 @@ dcerpc_bind_async(struct dcerpc_context *dce, dcerpc_cb cb,
         pdu->bind.max_xmit_frag = 32768;
         pdu->bind.max_recv_frag = 32768;
         pdu->bind.assoc_group_id = 0;
-        pdu->bind.n_context_elem = smb2_get_ndr(dce->smb2) ? 1 : 2;
+        pdu->bind.n_context_elem = dce->ndr ? 1 : 2;
         pdu->bind.p_cont_elem = dcerpc_alloc_data(pdu,
                      pdu->bind.n_context_elem * sizeof(struct p_cont_elem_t));
         if (pdu->bind.p_cont_elem == NULL) {
@@ -4026,7 +3735,7 @@ dcerpc_bind_async(struct dcerpc_context *dce, dcerpc_cb cb,
                 return -ENOMEM;
         }
         pce = pdu->bind.p_cont_elem;
-        if (smb2_get_ndr(dce->smb2) == 0 || smb2_get_ndr(dce->smb2) == 1) {
+        if (dce->ndr == 0 || dce->ndr == 1) {
                 pce->p_cont_id = 0;
                 pce->n_transfer_syn = 1;
                 pce->abstract_syntax = dce->syntax;
@@ -4040,7 +3749,7 @@ dcerpc_bind_async(struct dcerpc_context *dce, dcerpc_cb cb,
                 pce->transfer_syntaxes[0] = &ndr32_syntax;
                 pce++;
         }
-        if (smb2_get_ndr(dce->smb2) == 0 || smb2_get_ndr(dce->smb2) == 2) {
+        if (dce->ndr == 0 || dce->ndr == 2) {
                 pce->p_cont_id = 1;
                 pce->n_transfer_syn = 1;
                 pce->abstract_syntax = dce->syntax;
@@ -4065,91 +3774,78 @@ dcerpc_bind_async(struct dcerpc_context *dce, dcerpc_cb cb,
                 dcerpc_free_pdu(dce, pdu);
                 return -ENOMEM;
         }
-        if (dce->sch != NULL && dcerpc_bind_auth(dce, pdu, &iov)) {
+        if (dcerpc_auth_type(dce) && dcerpc_bind_auth(dce, pdu, &iov)) {
                 dcerpc_free_pdu(dce, pdu);
-                return -EINVAL;
+                return -EACCES;
         }
 
-        memset(&req, 0, sizeof(struct smb2_ioctl_request));
-        req.ctl_code = SMB2_FSCTL_PIPE_TRANSCEIVE;
-        memcpy(req.file_id, dce->file_id, SMB2_FD_SIZE);
-        req.input_count = (uint32_t)iov.offset;
-        req.input = iov.buf;
-        req.flags = SMB2_0_IOCTL_IS_FSCTL;
-
-        if (dce->destroying) {
-                dcerpc_free_pdu(dce, pdu);
-                return -ECANCELED;
-        }
-        smb2_pdu = smb2_cmd_ioctl_async(dce->smb2, &req, smb2_bind_cb, pdu);
-        if (smb2_pdu == NULL) {
+        pdu->is_bind = 1;
+        pdu->req_len = iov.offset;
+        pdu->req_buf = malloc(pdu->req_len);
+        if (pdu->req_buf == NULL) {
                 dcerpc_free_pdu(dce, pdu);
                 return -ENOMEM;
         }
-        dcerpc_track(dce, &pdu->pending, cb, cb_data);
-        smb2_queue_pdu(dce->smb2, smb2_pdu);
- 
+        memcpy(pdu->req_buf, iov.buf, pdu->req_len);
+        dcerpc_add_call(dce, pdu);
         return 0;
 }
 
-static void
-smb2_open_cb(struct smb2_context *smb2, int status,
-             void *command_data, void *private_data)
+#ifdef HAVE_GSSAPI
+/* A new security context for dcerpc_set_kerberos() */
+static int
+dcerpc_start_kerberos(struct dcerpc_context *dce)
 {
-        struct dcerpc_cb_data *data = private_data;
-        struct smb2_create_reply *rep = command_data;
-        struct dcerpc_context *dce = data->dce;
+        const char *server = "";
+        char *target = NULL;
+        int rc;
 
-        if (data->pending.orphaned) {
-                /* context destroyed while opening: close the pipe again */
-                if (status == SMB2_STATUS_SUCCESS) {
-                        struct smb2_close_request cl_req;
-                        struct smb2_pdu *pdu;
+        dcerpc_gss_destroy(dce->gss);
+        dce->gss = dcerpc_gss_create();
+        if (dce->gss == NULL) {
+                return -ENOMEM;
+        }
+        if (dce->server != NULL) {
+                server = dce->server;
+        }
+        if (dce->krb5_target == NULL) {
+                size_t len = strlen("host@") + strlen(server) + 1;
 
-                        memset(&cl_req, 0, sizeof(cl_req));
-                        memcpy(cl_req.file_id, rep->file_id, SMB2_FD_SIZE);
-                        pdu = smb2_cmd_close_async(smb2, &cl_req,
-                                                   dcerpc_close_cb, NULL);
-                        if (pdu) {
-                                smb2_queue_pdu(smb2, pdu);
-                        }
+                target = malloc(len);
+                if (target == NULL) {
+                        return -ENOMEM;
                 }
-                free(data);
-                return;
+                snprintf(target, len, "host@%s", server);
         }
-        dcerpc_untrack(dce, &data->pending);
-
-        if (status != SMB2_STATUS_SUCCESS) {
-                smb2_set_error(smb2, "Failed to open pipe %s: %s",
-                               dce->path, nterror_to_str(status));
-                data->cb(dce, -nterror_to_errno(status),
-                         NULL, data->cb_data);
-                free(data);
-                return;
+        rc = dcerpc_gss_init(dce->gss, dce->krb5_principal,
+                             dce->krb5_password,
+                             target ? target : dce->krb5_target,
+                             dce->auth_level == DCERPC_AUTH_LEVEL_PRIVACY);
+        free(target);
+        if (rc) {
+                dcerpc_set_error(dce, "%s", dcerpc_gss_error(dce->gss));
+                return -EACCES;
         }
-        
-        memcpy(dce->file_id, rep->file_id, SMB2_FD_SIZE);
-
-        status = dcerpc_bind_async(dce, dcerpc_bind_cb, data);
-        if (status) {
-                data->cb(dce, status, NULL, data->cb_data);
-                free(data);
-                return;
-        }
-
-        return;
+        return 0;
 }
+#endif
 
+/*
+ * dcerpc_connect_*(): connect with ops and transport, which this takes
+ * over whatever happens, bind, and then call cb. Any earlier connection
+ * of dce is closed.
+ */
 int
-dcerpc_open_async(struct dcerpc_context *dce, dcerpc_cb cb,
-                  void *cb_data)
+dcerpc_connect(struct dcerpc_context *dce,
+               const struct dcerpc_transport_ops *ops, void *transport,
+               dcerpc_cb cb, void *cb_data)
 {
-        struct smb2_create_request req;
-        struct smb2_pdu *pdu;
         struct dcerpc_cb_data *data;
+        int rc;
 
-        data = calloc(1, sizeof(struct dcerpc_cb_data));
+        data = calloc(1, sizeof(*data));
         if (data == NULL) {
+                ops->close(transport);
                 dcerpc_set_error(dce, "Failed to allocate dcerpc callback "
                                  "data");
                 return -ENOMEM;
@@ -4158,43 +3854,137 @@ dcerpc_open_async(struct dcerpc_context *dce, dcerpc_cb cb,
         data->cb = cb;
         data->cb_data = cb_data;
 
-        memset(&req, 0, sizeof(struct smb2_create_request));
-        req.requested_oplock_level = SMB2_OPLOCK_LEVEL_NONE;
-        req.impersonation_level = SMB2_IMPERSONATION_IMPERSONATION;
-        req.desired_access = SMB2_FILE_READ_DATA |
-                SMB2_FILE_WRITE_DATA |
-                SMB2_FILE_APPEND_DATA |
-                SMB2_FILE_READ_EA |
-                SMB2_FILE_READ_ATTRIBUTES |
-                SMB2_FILE_WRITE_EA |
-                SMB2_FILE_WRITE_ATTRIBUTES |
-                SMB2_READ_CONTROL |
-                SMB2_SYNCHRONIZE;
-        req.file_attributes = 0;
-        req.share_access = SMB2_FILE_SHARE_READ |
-                SMB2_FILE_SHARE_WRITE |
-                SMB2_FILE_SHARE_DELETE;
-        req.create_disposition = SMB2_FILE_OPEN;
-        req.create_options = 0;
-        req.name = dce->path;
-
-        if (dce->destroying) {
-                free(data);
-                return -ECANCELED;
+        dce->ops = ops;
+        dce->transport = transport;
+        dce->connecting = data;
+        dce->association_error = 0;
+        dce->max_xmit_frag = 0;
+        dce->multiplex = 0;
+        dce->header_sign = 0;
+        dce->tctx_id = 0;
+        dce->call_id = 2;
+        dcerpc_hold(dce);
+#ifdef HAVE_GSSAPI
+        rc = dce->krb5 ? dcerpc_start_kerberos(dce) : 0;
+        if (rc == 0) {
+                rc = ops->open(transport);
         }
-        pdu = smb2_cmd_create_async(dce->smb2, &req, smb2_open_cb, data);
-        if (pdu == NULL) {
+#else
+        rc = ops->open(transport);
+#endif
+        if (rc) {
+                dcerpc_close_transport(dce);
+                dce->ops = NULL;
+                dce->connecting = NULL;
                 free(data);
-                return -ENOMEM;
+        } else {
+                /* it may have failed, and told so, already */
+                dcerpc_start_timer(dce);
         }
-        dcerpc_track(dce, &data->pending, cb, cb_data);
-        smb2_queue_pdu(dce->smb2, pdu);
+        dcerpc_release(dce);
+        return rc;
+}
 
+static void
+dcerpc_bind_cb(struct dcerpc_context *dce, int status,
+               void *command_data _U_, void *cb_data)
+{
+        struct dcerpc_cb_data *data = cb_data;
+
+        data->cb(dce, status, NULL, data->cb_data);
+        free(data);
+}
+
+void
+dcerpc_transport_opened(struct dcerpc_context *dce, int status)
+{
+        struct dcerpc_cb_data *data;
+
+        dcerpc_hold(dce);
+        if (status == 0) {
+                /* From here on the BIND is who waits */
+                data = dce->connecting;
+                dce->connecting = NULL;
+                status = dcerpc_bind(dce, dcerpc_bind_cb, data);
+                if (status) {
+                        dce->connecting = data;
+                }
+        }
+        if (status) {
+                dcerpc_association_failed(dce, status);
+        }
+        dcerpc_release(dce);
+}
+
+void
+dcerpc_transport_failed(struct dcerpc_context *dce, int status)
+{
+        dcerpc_hold(dce);
+        dcerpc_association_failed(dce, status);
+        dcerpc_release(dce);
+}
+
+/*
+ * The event loop. An smb2 context can be serviced at any time, connected
+ * to a pipe or not.
+ */
+int
+dcerpc_get_fd(struct dcerpc_context *dce)
+{
+        if (dce->transport != NULL) {
+                return dce->ops->get_fd(dce->transport);
+        }
+#ifdef HAVE_LIBSMB2
+        if (dce->smb2 != NULL) {
+                return smb2_get_fd(dce->smb2);
+        }
+#endif
+        return -1;
+}
+
+int
+dcerpc_which_events(struct dcerpc_context *dce)
+{
+        if (dce->transport != NULL) {
+                return dce->ops->which_events(dce->transport);
+        }
+#ifdef HAVE_LIBSMB2
+        if (dce->smb2 != NULL) {
+                return smb2_which_events(dce->smb2);
+        }
+#endif
         return 0;
 }
 
-#else /* !HAVE_LIBSMB2 */
-/* Built without libsmb2: there is no transport, see dcerpc_need_smb2() */
+int
+dcerpc_service(struct dcerpc_context *dce, int revents)
+{
+        int rc = 0;
+
+        dcerpc_hold(dce);
+        if (dce->transport != NULL) {
+                rc = dce->ops->service(dce->transport, revents);
+#ifdef HAVE_LIBSMB2
+        } else if (dce->smb2 != NULL) {
+                rc = smb2_service(dce->smb2, revents);
+#endif
+        } else if (dce->ops == NULL) {
+                rc = -ENOTCONN;
+        }
+        if (dce->transport != NULL && dce->deadline != 0 &&
+            dcerpc_now() >= dce->deadline) {
+                dcerpc_set_error(dce, "The server does not answer");
+                dcerpc_association_failed(dce, -ETIMEDOUT);
+        }
+        /* A failed pipe leaves the smb2 context as it is */
+        if (rc == 0 && dce->smb2 == NULL) {
+                rc = dce->association_error;
+        }
+        return dcerpc_release(dce) ? -ECANCELED : rc;
+}
+
+#else /* !DCERPC_CLIENT */
+/* Built without a transport, see dcerpc_need_smb2() */
 int
 dcerpc_call_async(struct dcerpc_context *dce, int opnum _U_,
                   dcerpc_coder req_coder _U_, void *req _U_,
@@ -4214,19 +4004,23 @@ dcerpc_call(struct dcerpc_context *dce, int opnum _U_,
 }
 
 int
-dcerpc_connect_context(struct dcerpc_context *dce, const char *path _U_,
-                       p_syntax_id_t *syntax _U_)
+dcerpc_get_fd(struct dcerpc_context *dce _U_)
 {
-        return dcerpc_need_smb2(dce);
+        return -1;
 }
 
 int
-dcerpc_open_async(struct dcerpc_context *dce, dcerpc_cb cb _U_,
-                  void *cb_data _U_)
+dcerpc_which_events(struct dcerpc_context *dce _U_)
+{
+        return 0;
+}
+
+int
+dcerpc_service(struct dcerpc_context *dce, int revents _U_)
 {
         return dcerpc_need_smb2(dce);
 }
-#endif /* HAVE_LIBSMB2 */
+#endif /* DCERPC_CLIENT */
 
 void
 dcerpc_set_stub_cb(struct dcerpc_context *dce, dcerpc_stub_cb cb,

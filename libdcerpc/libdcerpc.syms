@@ -16,6 +16,8 @@ dcerpc_bytes_coder
 dcerpc_carray_coder
 dcerpc_connect_context
 dcerpc_connect_context_async
+dcerpc_connect_tcp
+dcerpc_connect_tcp_async
 dcerpc_context_handle_coder
 dcerpc_create_context
 dcerpc_create_context_smb
@@ -33,6 +35,7 @@ dcerpc_free_data
 dcerpc_free_iovec
 dcerpc_free_pdu
 dcerpc_get_cr
+dcerpc_get_fd
 dcerpc_get_ndr_flavor
 dcerpc_get_error
 dcerpc_get_full_pointer_id
@@ -75,6 +78,7 @@ dcerpc_schannel_encrypt_trust_password
 dcerpc_schannel_protect
 dcerpc_schannel_server_credential
 dcerpc_schannel_unprotect
+dcerpc_service
 dcerpc_services
 dcerpc_pdu_server_call
 dcerpc_server_add_interface
@@ -103,12 +107,15 @@ dcerpc_server_pipe_write
 dcerpc_server_set_log
 dcerpc_server_set_max_xmit_frag
 dcerpc_set_full_pointer_id
+dcerpc_set_kerberos
 dcerpc_set_length_is
+dcerpc_set_ndr
 dcerpc_set_request
 dcerpc_set_schannel
 dcerpc_set_size_is
 dcerpc_set_stub_cb
 dcerpc_set_switch_is
+dcerpc_set_timeout
 dcerpc_set_uint8
 dcerpc_set_unicode_max_length
 dcerpc_sid_coder
@@ -130,6 +137,7 @@ dcerpc_utf16_coder
 dcerpc_varying_bytes_checked_coder
 dcerpc_varying_bytes_coder
 dcerpc_utf16z_coder
+dcerpc_which_events
 dssetup_DSROLE_MACHINE_ROLE_coder
 dssetup_DSROLE_OPERATION_STATE_coder
 dssetup_DSROLE_OPERATION_STATE_INFO_coder

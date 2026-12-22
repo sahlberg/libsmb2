@@ -419,3 +419,64 @@ dcerpc_epm_tower_get_ncacn_ip_tcp(const struct epm_twr_t *twr,
         }
         return 0;
 }
+
+/*
+ * A floor: the lengths and bytes of its left and right side. Returns what
+ * follows it.
+ */
+static uint8_t *
+epm_put_floor(uint8_t *p, const uint8_t *lhs, uint8_t lhs_len, uint8_t rhs_len)
+{
+        *p++ = lhs_len;
+        *p++ = 0;
+        memcpy(p, lhs, lhs_len);
+        p += lhs_len;
+        *p++ = rhs_len;
+        *p++ = 0;
+        memset(p, 0, rhs_len);
+        return p + rhs_len;
+}
+
+/* The floor of an interface or transfer syntax */
+static uint8_t *
+epm_put_syntax_floor(uint8_t *p, const p_syntax_id_t *s)
+{
+        uint8_t lhs[19];
+
+        lhs[0] = EPM_PROTOCOL_UUID;
+        lhs[1] = (uint8_t)s->uuid.v1;
+        lhs[2] = (uint8_t)(s->uuid.v1 >> 8);
+        lhs[3] = (uint8_t)(s->uuid.v1 >> 16);
+        lhs[4] = (uint8_t)(s->uuid.v1 >> 24);
+        lhs[5] = (uint8_t)s->uuid.v2;
+        lhs[6] = (uint8_t)(s->uuid.v2 >> 8);
+        lhs[7] = (uint8_t)s->uuid.v3;
+        lhs[8] = (uint8_t)(s->uuid.v3 >> 8);
+        memcpy(lhs + 9, s->uuid.v4, 8);
+        lhs[17] = (uint8_t)s->vers;
+        lhs[18] = (uint8_t)(s->vers >> 8);
+        p = epm_put_floor(p, lhs, sizeof(lhs), 2);
+        p[-2] = (uint8_t)s->vers_minor;
+        p[-1] = (uint8_t)(s->vers_minor >> 8);
+        return p;
+}
+
+void
+dcerpc_epm_tcp_tower(const p_syntax_id_t *interface,
+                     uint8_t tower[DCERPC_EPM_TCP_TOWER_LEN])
+{
+        static const uint8_t protocols[3] = {
+                EPM_PROTOCOL_NCACN, EPM_PROTOCOL_TCP, EPM_PROTOCOL_IP
+        };
+        uint8_t *p = tower;
+
+        *p++ = 5;
+        *p++ = 0;
+        p = epm_put_syntax_floor(p, interface);
+        /* The endpoint does not depend on it, and any server knows NDR32 */
+        p = epm_put_syntax_floor(p, &ndr32_syntax);
+        /* Minor version, port and address: any */
+        p = epm_put_floor(p, &protocols[0], 1, 2);
+        p = epm_put_floor(p, &protocols[1], 1, 2);
+        epm_put_floor(p, &protocols[2], 1, 4);
+}

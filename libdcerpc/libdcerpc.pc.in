@@ -6,9 +6,10 @@ libdir=@libdir@
 includedir=@includedir@
 
 Name: libdcerpc
-Description: DCE/RPC library (coders, and SMB2 named-pipe transport via libsmb2)
+Description: DCE/RPC library (coders, TCP transport, and SMB2 named-pipe transport via libsmb2)
 Version: @VERSION@
 Requires: @LIBDCERPC_REQUIRES@
 Conflicts:
 Libs: -L${libdir} -ldcerpc
+Libs.private: @GSSAPI_LIBS@
 Cflags: -I${includedir}

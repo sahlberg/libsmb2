@@ -28,10 +28,10 @@ else()
   set(INSTALL_MAN_DIR "${CMAKE_INSTALL_PREFIX}/share/man")
 endif()
 
-# WITH_LIBSMB2=OFF builds only the coders: no transport, so no binding or
-# calls, and no dependency on libsmb2 at all. The utilities and the
-# examples need the transport and are not built.
-option(WITH_LIBSMB2 "Build the libsmb2 transport (OFF: only the coders)" ON)
+# WITH_LIBSMB2=OFF builds without named pipes, and with no dependency on
+# libsmb2 at all: the coders, the server runtime and the TCP transport. The
+# utilities and the examples need libsmb2 and are not built.
+option(WITH_LIBSMB2 "Build the libsmb2 transport for named pipes" ON)
 if(WITH_LIBSMB2)
   set(HAVE_LIBSMB2 1)
   set(LIBDCERPC_REQUIRES "libsmb2 >= 7.0.0")
@@ -50,6 +50,35 @@ else()
 endif()
 
 include(CheckIncludeFile)
+
+# The TCP transport (ncacn_ip_tcp)
+set(HAVE_DCERPC_TCP 1)
+
+# Kerberos over TCP, with MIT krb5's GSS-API. In the libsmb2 tree its
+# ENABLE_GSSAPI applies here too.
+if(DEFINED ENABLE_GSSAPI)
+  set(DCERPC_GSSAPI_DEFAULT ${ENABLE_GSSAPI})
+else()
+  set(DCERPC_GSSAPI_DEFAULT ON)
+endif()
+option(WITH_GSSAPI "Kerberos for the TCP transport, if GSS-API is found"
+       ${DCERPC_GSSAPI_DEFAULT})
+set(LIBDCERPC_GSSAPI "")
+if(WITH_GSSAPI)
+  include(CheckLibraryExists)
+  check_include_file(gssapi/gssapi_krb5.h HAVE_GSSAPI_KRB5_H)
+  check_library_exists(gssapi_krb5 gss_get_mic_iov_length ""
+                       HAVE_GSS_GET_MIC_IOV_LENGTH)
+  if(HAVE_GSSAPI_KRB5_H AND HAVE_GSS_GET_MIC_IOV_LENGTH)
+    set(HAVE_GSSAPI 1)
+    set(LIBDCERPC_GSSAPI gssapi_krb5)
+    set(LIBDCERPC_LIBS_PRIVATE "-lgssapi_krb5")
+  endif()
+endif()
+if(NOT HAVE_GSSAPI)
+  message(STATUS "libdcerpc: building without Kerberos over TCP")
+endif()
+
 foreach(HDR arpa/inet.h fcntl.h inttypes.h netinet/in.h poll.h stdint.h
             stdlib.h string.h sys/poll.h sys/socket.h sys/stat.h
             sys/types.h sys/unistd.h unistd.h)
@@ -63,7 +92,10 @@ set(DCERPC_LIB_SOURCES
     dcerpc.c
     dcerpc-dtyp.c
     dcerpc-epm.c
+    dcerpc-gss.c
+    dcerpc-smb2.c
     dcerpc-server.c
+    dcerpc-tcp.c
     dcerpc-unicode.c
     schannel.c
     dcerpc-private.h
@@ -122,7 +154,8 @@ target_include_directories(dcerpc
 target_include_directories(dcerpc BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 # For dcerpc-private.h in the generated <iface>/<iface>.c.
 target_include_directories(dcerpc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(dcerpc PUBLIC ${LIBDCERPC_SMB2})
+target_link_libraries(dcerpc PUBLIC ${LIBDCERPC_SMB2}
+                      PRIVATE ${LIBDCERPC_GSSAPI})
 set_target_properties(dcerpc PROPERTIES
                       VERSION ${LIBDCERPC_VERSION}
                       SOVERSION ${LIBDCERPC_SOVERSION}
