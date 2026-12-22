@@ -244,16 +244,18 @@ static int wait_for_reply_inner(struct smb2_context *smb2,
                         continue;
                 }
 		if (smb2_service(smb2, pfd.revents) < 0) {
-			smb2_set_error(smb2, "smb2_service failed with : "
-                                        "%s\n", smb2_get_error(smb2));
                         /*
                          * Our reply was processed before the error: the
                          * call completed, so it returns its result, but
-                         * the stream is out of step all the same.
+                         * the stream is out of step all the same. The error
+                         * stays the call's own: a connect that was refused
+                         * ends here too.
                          */
                         if (cb_data->is_finished) {
                                 return 1;
                         }
+			smb2_set_error(smb2, "smb2_service failed with : "
+                                        "%s\n", smb2_get_error(smb2));
                         return -1;
 		}
 	}
