@@ -265,6 +265,9 @@ share_enum_done(struct share_enum *se, int status, int smb2_status,
 static void
 share_enum_fail(struct share_enum *se, int smb2_status, int err)
 {
+        if (smb2_status != SMB2_STATUS_SUCCESS) {
+                se->smb2->nterror = smb2_status;
+        }
         share_enum_done(se, err, smb2_status, NULL);
 }
 
