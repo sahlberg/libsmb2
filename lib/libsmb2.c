@@ -250,6 +250,7 @@ smb2_close_context(struct smb2_context *smb2)
         smb2_rdma_reset(smb2);
 
         smb2->message_id = 0;
+        smb2->credits = 0;
         smb2->session_id = 0;
         smb2->enc_keys_ready = 0;
         smb2->tree_id_top = 0;
