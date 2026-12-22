@@ -226,7 +226,7 @@ tower_get_interface(const struct epm_twr_t *twr,
 static void
 print_tower(const struct epm_twr_t *twr)
 {
-        char *pipe = NULL, *host = NULL, *ipv4 = NULL;
+        char *pipe = NULL, *host = NULL, *ipv4 = NULL, *lrpc = NULL;
         uint16_t port = 0;
 
         if (dcerpc_epm_tower_get_ncacn_np(twr, &pipe, &host) == 0) {
@@ -237,6 +237,12 @@ print_tower(const struct epm_twr_t *twr)
                 }
                 free(pipe);
                 free(host);
+                return;
+        }
+        if (dcerpc_epm_tower_get_ncalrpc(twr, &lrpc) == 0) {
+                printf("  transport:  ncalrpc\n");
+                printf("  port:       %s\n", lrpc);
+                free(lrpc);
                 return;
         }
         if (dcerpc_epm_tower_get_ncacn_ip_tcp(twr, &ipv4, &port) == 0) {

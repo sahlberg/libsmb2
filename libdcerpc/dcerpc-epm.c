@@ -754,6 +754,14 @@ dcerpc_epm_tower_get_ncacn_np(const struct epm_twr_t *twr,
         if (twr == NULL || twr->TowerOctetString == NULL) {
                 return -1;
         }
+        /* Floor 2: ncalrpc has a named pipe floor too, for its port */
+        if (epm_tower_floor_at(twr->TowerOctetString, twr->TowerLength,
+                               2, &lhs, &lh, &rhs, &rh)) {
+                return -1;
+        }
+        if (lh < 1 || lhs[0] != EPM_PROTOCOL_NCACN) {
+                return -1;
+        }
         /* Floor 3 (0-based index 3): SMB / pipe name */
         if (epm_tower_floor_at(twr->TowerOctetString, twr->TowerLength,
                                3, &lhs, &lh, &rhs, &rh)) {
@@ -798,6 +806,47 @@ dcerpc_epm_tower_get_ncacn_np(const struct epm_twr_t *twr,
                 *host_out = host;
         } else {
                 free(host);
+        }
+        return 0;
+}
+
+int
+dcerpc_epm_tower_get_ncalrpc(const struct epm_twr_t *twr, char **port_out)
+{
+        const uint8_t *lhs, *rhs;
+        uint16_t lh, rh;
+        char *port;
+
+        if (twr == NULL || twr->TowerOctetString == NULL) {
+                return -1;
+        }
+        if (epm_tower_floor_at(twr->TowerOctetString, twr->TowerLength,
+                               2, &lhs, &lh, &rhs, &rh)) {
+                return -1;
+        }
+        if (lh < 1 || lhs[0] != EPM_PROTOCOL_NCALRPC) {
+                return -1;
+        }
+        /* Floor 3: port name */
+        if (epm_tower_floor_at(twr->TowerOctetString, twr->TowerLength,
+                               3, &lhs, &lh, &rhs, &rh)) {
+                return -1;
+        }
+        if (lh < 1 || lhs[0] != EPM_PROTOCOL_NAMED_PIPE) {
+                return -1;
+        }
+        if (port_out) {
+                port = malloc(rh ? rh : 1);
+                if (port == NULL) {
+                        return -1;
+                }
+                if (rh) {
+                        memcpy(port, rhs, rh);
+                        port[rh - 1] = '\0';
+                } else {
+                        port[0] = '\0';
+                }
+                *port_out = port;
         }
         return 0;
 }
