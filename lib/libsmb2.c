@@ -2578,7 +2578,8 @@ smb2_unlink_internal(struct smb2_context *smb2, const char *path,
         if (is_dir) {
                 cr_req.create_options |= SMB2_FILE_DIRECTORY_FILE;
         } else {
-                cr_req.create_options |= SMB2_FILE_DELETE_ON_CLOSE;
+                cr_req.create_options |= SMB2_FILE_NON_DIRECTORY_FILE |
+                        SMB2_FILE_DELETE_ON_CLOSE;
         }
         cr_req.name = path;
 
