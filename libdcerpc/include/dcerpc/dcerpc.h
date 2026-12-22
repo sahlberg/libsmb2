@@ -288,8 +288,9 @@ int dcerpc_connect_context(struct dcerpc_context *dce,
  * Connect to server over TCP (ncacn_ip_tcp) and bind to the interface
  * syntax. dce must be from dcerpc_create_context(NULL), and is good for
  * one connection. server is a host name or address. With port 0 the
- * server's endpoint mapper (port 135) is asked for the port; else port is
- * the one the interface is served on.
+ * server's endpoint mapper (port 135) is asked for the port, unless the
+ * interface is that of the endpoint mapper itself; else port is the one the
+ * interface is served on.
  *
  * cb is called with 0 once bound, or -errno, always from dcerpc_service()
  * or dcerpc_destroy_context(). It is not called when this function itself

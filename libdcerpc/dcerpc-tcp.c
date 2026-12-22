@@ -163,6 +163,9 @@ tcp_connect(struct dcerpc_tcp *tcp)
         return rc;
 }
 
+/* Where endpoint mappers listen. They do not have an entry for this. */
+#define EPM_TCP_PORT 135
+
 /* A question to the endpoint mapper: which port serves an interface */
 struct tcp_epm_query {
         struct dcerpc_tcp *tcp;         /* who wants to know */
@@ -270,7 +273,7 @@ tcp_epm_start(struct dcerpc_tcp *tcp)
         q->req.MapTower = &q->tower;
         q->req.MaxTowers = 4;
         tcp->epm->timeout = tcp->dce->timeout;
-        rc = dcerpc_connect_tcp_async(tcp->epm, tcp->host, 135,
+        rc = dcerpc_connect_tcp_async(tcp->epm, tcp->host, EPM_TCP_PORT,
                                       &epm_interface, tcp_epm_bound_cb, q);
         if (rc == 0) {
                 return 0;
@@ -488,6 +491,10 @@ dcerpc_connect_tcp_async(struct dcerpc_context *dce, const char *server,
                 dcerpc_set_error(dce, "Connecting over TCP takes a new "
                                  "dcerpc context, without an smb2 context");
                 return -EINVAL;
+        }
+        if (port == 0 && !memcmp(&syntax->uuid, &epm_interface.uuid,
+                                 sizeof(syntax->uuid))) {
+                port = EPM_TCP_PORT;
         }
         dce->server = strdup(server);
         tcp = tcp_create(dce, server, port);
