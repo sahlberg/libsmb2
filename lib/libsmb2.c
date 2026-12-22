@@ -973,6 +973,18 @@ static void smb2_create_signing_key(struct smb2_context *smb2)
 }
 
 static void
+set_unsigned_session_error(struct smb2_context *smb2,
+                           struct smb2_session_setup_reply *rep)
+{
+        smb2_set_error(smb2, "Signing is required by the client but the "
+                       "server gave %s session that is not signed. "
+                       "Connect without \"sign\" to accept an unsigned "
+                       "session.",
+                       (rep->session_flags & SMB2_SESSION_FLAG_IS_GUEST) ?
+                       "a guest" : "an anonymous");
+}
+
+static void
 session_setup_cb(struct smb2_context *smb2, int status,
                  void *command_data, void *private_data)
 {
@@ -980,6 +992,7 @@ session_setup_cb(struct smb2_context *smb2, int status,
         struct smb2_session_setup_reply *rep = command_data;
         struct smb2_tree_connect_request req;
         struct smb2_pdu *pdu;
+        int guest_or_anon;
         int ret;
 
         if (status == SMB2_STATUS_MORE_PROCESSING_REQUIRED &&
@@ -1030,26 +1043,16 @@ session_setup_cb(struct smb2_context *smb2, int status,
         }
 
         /*
-         * MS-SMB2 3.2.5.3.1: a guest or anonymous session has no signing key.
-         * A guest session fails if the application asked for signing;
-         * otherwise neither kind of session is signed, even when the server
-         * requires signing. The session is anonymous when NTLMSSP went
-         * without a password (encode_ntlm_auth()): the server MAY say so
-         * with IS_NULL, and Samba does not.
+         * A guest or anonymous session need not have a key to sign with, but
+         * it can: a server may map a user that did authenticate to guest. So
+         * what counts is whether the server signed this, the final reply.
+         * Samba does not set IS_NULL. NTLMSSP without a password is anonymous.
          */
-        if (rep->session_flags & SMB2_SESSION_FLAG_IS_GUEST) {
-                if (smb2->sign_requested) {
-                        smb2_close_context(smb2);
-                        smb2_set_error(smb2, "Guest session refused: signing "
-                                       "was requested");
-                        c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);
-                        free_c_data(smb2, c_data);
-                        return;
-                }
-                smb2->sign = 0;
-        }
-        if ((rep->session_flags & SMB2_SESSION_FLAG_IS_NULL) ||
-            (smb2->sec == SMB2_SEC_NTLMSSP && smb2->password == NULL)) {
+        guest_or_anon = (rep->session_flags & (SMB2_SESSION_FLAG_IS_GUEST |
+                                               SMB2_SESSION_FLAG_IS_NULL)) ||
+                (smb2->sec == SMB2_SEC_NTLMSSP && smb2->password == NULL);
+        if (guest_or_anon && !smb2->sign_requested &&
+            !(smb2->hdr.flags & SMB2_FLAGS_SIGNED)) {
                 smb2->sign = 0;
         }
 
@@ -1103,9 +1106,13 @@ session_setup_cb(struct smb2_context *smb2, int status,
                 }
                 if (smb2->sign && have_valid_session_key == 0) {
                         smb2_close_context(smb2);
-                        smb2_set_error(smb2, "Signing required by server. Session "
-                                       "Key is not available %s",
-                                       smb2_get_error(smb2));
+                        if (guest_or_anon && smb2->sign_requested) {
+                                set_unsigned_session_error(smb2, rep);
+                        } else {
+                                smb2_set_error(smb2, "Signing required by server. Session "
+                                               "Key is not available %s",
+                                               smb2_get_error(smb2));
+                        }
                         c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);
                         free_c_data(smb2, c_data);
                         return;
@@ -1126,8 +1133,12 @@ session_setup_cb(struct smb2_context *smb2, int status,
                  */
                 if (smb2->sign && !(smb2->hdr.flags & SMB2_FLAGS_SIGNED)) {
                         smb2_close_context(smb2);
-                        smb2_set_error(smb2, "Session setup reply is not "
-                                       "signed but signing is required");
+                        if (guest_or_anon && smb2->sign_requested) {
+                                set_unsigned_session_error(smb2, rep);
+                        } else {
+                                smb2_set_error(smb2, "Session setup reply is not "
+                                               "signed but signing is required");
+                        }
                         c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);
                         free_c_data(smb2, c_data);
                         return;
