@@ -5553,6 +5553,8 @@ smb2_server_retire_session(struct smb2_server *server, struct smb2_context *smb2
         smb2->enc_keys_ready = 0;
         /* as negotiated: a guest or anonymous session turned it off */
         smb2->sign = !!(smb2->security_mode & SMB2_NEGOTIATE_SIGNING_REQUIRED);
+        smb2->is_anonymous = 0;
+        smb2->is_guest = 0;
         smb2->session_id = 0;
         memcpy(smb2->preauthhash, smb2->negotiate_preauthhash, SMB2_PREAUTH_HASH_SIZE);
 }
@@ -5905,6 +5907,8 @@ smb2_session_setup_request_cb(struct smb2_context *smb2, int status, void *comma
                                  * refuses the unsigned session itself.
                                  */
                                 smb2->sign = 0;
+                                smb2->is_anonymous = !!(rep.session_flags & SMB2_SESSION_FLAG_IS_NULL);
+                                smb2->is_guest = !!(rep.session_flags & SMB2_SESSION_FLAG_IS_GUEST);
                         } else if (ntlmssp_get_session_key(c_data->auth_data,
                                                     &smb2->session_key,
                                                     &smb2->session_key_size) < 0) {
