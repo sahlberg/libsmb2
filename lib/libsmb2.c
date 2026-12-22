@@ -5532,6 +5532,8 @@ smb2_server_retire_session(struct smb2_server *server, struct smb2_context *smb2
         memset(smb2->serverin_key, 0, sizeof(smb2->serverin_key));
         memset(smb2->serverout_key, 0, sizeof(smb2->serverout_key));
         smb2->enc_keys_ready = 0;
+        /* as negotiated: a guest or anonymous session turned it off */
+        smb2->sign = !!(smb2->security_mode & SMB2_NEGOTIATE_SIGNING_REQUIRED);
         smb2->session_id = 0;
         memcpy(smb2->preauthhash, smb2->negotiate_preauthhash, SMB2_PREAUTH_HASH_SIZE);
 }
@@ -5877,8 +5879,14 @@ smb2_session_setup_request_cb(struct smb2_context *smb2, int status, void *comma
                                                smb2_session_setup_request_cb, cb_data);
                                 more_processing_needed = 0;
                                 #endif
-                        }
-                        if (ntlmssp_get_session_key(c_data->auth_data,
+                        } else if ((rep.session_flags = ntlmssp_get_session_flags(c_data->auth_data))) {
+                                /*
+                                 * No credentials were checked, so there is
+                                 * no key. A client that requires signing
+                                 * refuses the unsigned session itself.
+                                 */
+                                smb2->sign = 0;
+                        } else if (ntlmssp_get_session_key(c_data->auth_data,
                                                     &smb2->session_key,
                                                     &smb2->session_key_size) < 0) {
                                 have_valid_session_key = 0;
@@ -5948,12 +5956,6 @@ reply:
                 if (smb2->dialect >= SMB2_VERSION_0300) {
                         smb2->enc_keys_ready = 1;
                 }
-        }
-
-        if (!more_processing_needed && server->allow_anonymous &&
-            smb2->sec == SMB2_SEC_NTLMSSP &&
-            (smb2->user == NULL || smb2->user[0] == '\0')) {
-                rep.session_flags |= SMB2_SESSION_FLAG_IS_GUEST;
         }
 
         if (!more_processing_needed) {

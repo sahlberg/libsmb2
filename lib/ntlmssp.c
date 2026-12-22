@@ -103,6 +103,7 @@ struct auth_data {
 
         int spnego_wrap;
         int is_authenticated;
+        uint16_t session_flags;
         uint64_t wintime;
         uint8_t exported_session_key[SMB2_KEY_SIZE];
 
@@ -305,6 +306,12 @@ int
 ntlmssp_get_authenticated(struct auth_data *auth)
 {
         return auth ? auth->is_authenticated : 0;
+}
+
+uint16_t
+ntlmssp_get_session_flags(struct auth_data *auth)
+{
+        return auth ? auth->session_flags : 0;
 }
 
 static int
@@ -1447,6 +1454,11 @@ ntlmssp_authenticate_blob(struct smb2_server *server, struct smb2_context *smb2,
         if (!auth_data->user || (auth_data->user[0] == '\0') ||
                         !smb2->password || (smb2->password[0] == '\0')) {
                 if (server && server->allow_anonymous) {
+                        if (!auth_data->user || auth_data->user[0] == '\0') {
+                                auth_data->session_flags = SMB2_SESSION_FLAG_IS_NULL;
+                        } else {
+                                auth_data->session_flags = SMB2_SESSION_FLAG_IS_GUEST;
+                        }
                         smb2_set_user(smb2, "");
                         return 0;
                 }
