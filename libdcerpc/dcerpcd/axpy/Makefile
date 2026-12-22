@@ -4,12 +4,13 @@
 #
 #   config.idl → config_coder.c/h  (data-only)
 #   axpy.idl   → axpy_coder.c/h    (interface; stubs stay hand-written)
-#   axpy_stubs.c + serviced.c (-DSERVICE=axpy) → binary "axpy"
+#   axpy_stubs.c + ../serviced.c (-DSERVICE=axpy) → binary "axpy"
 #   axpy-clnt.c + axpy_coder.o → binary "axpy-clnt" (sync)
 #   axpy-clnt-async.c + axpy_coder.o → binary "axpy-clnt-async"
 #   axpy_coder.c (-fPIC) → shared object "axpy_coder.so" for dlopen()
 #
-# serviced.c is the generic external-service worker.
+# ../serviced.c is the generic service wrapper, shared by all services. It is
+# compiled here, into this directory, as the object is specific to the service.
 # Prerequisites: libsmb2 + libdcerpc built in the tree.
 # Regenerate coders only: make idl
 # Never pass --stubs from this Makefile (would risk overwriting stubs).
@@ -47,7 +48,7 @@ AXPY_SERVER_H = axpy_server.h
 AXPY_STUBS_C = axpy_stubs.c
 AXPY_STUBS_O = axpy_stubs.o
 
-SERVICED_C = serviced.c
+SERVICED_C = ../serviced.c
 SERVICED_O = serviced.o
 
 PROG = axpy

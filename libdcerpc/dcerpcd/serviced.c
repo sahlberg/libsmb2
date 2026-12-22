@@ -11,7 +11,7 @@
  *
  * Built once per service with -DSERVICE=<name> (an identifier):
  *   - alone, the pipe serves the one interface <name>, on the pipe its
- *     IDL names (<name>_PIPE_NAME, e.g. -DSERVICE=axpy);
+ *     IDL names (<name>_PIPE_NAME);
  *   - with -DSERVICE_INTERFACES='X(lsa) X(dssetup)', the pipe <name>
  *     (or -DSERVICE_PIPE_NAME='"..."') serves all of those interfaces.
  * Each X(i) links i_interface and i_procs from the coder and i_stubs from
@@ -631,9 +631,10 @@ main(int argc, char *argv[])
         }
 
 #ifdef SERVICE_INIT
-        /* the service cannot work without it: do not start */
+        /* the service cannot work if this fails: do not start */
         if (SERVICE_INIT(config) != 0) {
-                fprintf(stderr, SERVICE_NAME ": no config, not starting\n");
+                fprintf(stderr, SERVICE_NAME ": " SERVICE_STR(SERVICE_INIT)
+                        " failed, not starting\n");
                 return 1;
         }
 #else

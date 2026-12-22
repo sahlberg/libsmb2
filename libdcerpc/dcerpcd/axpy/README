@@ -272,7 +272,7 @@ the result of the computation.
 ---
 
 That's it. Now the server is pretty much finished.
-Now we just add the generic service wrapper, serviced.c, and compile it.
+Now we just add the generic service wrapper, ../serviced.c, and compile it.
 
 serviced.c needs to be compiled with `-DSERVICE=axpy` so it picks up `axpy_server.h`,
 registers \pipe\axpy over dcerpcd’s control socket, and serves the pipe itself with

@@ -147,8 +147,11 @@ services
 Services are generated mostly automatically by the idl compiler.
 See axpy/ and axpy/README for an example service.
 
-axpy/serviced.c is a generic service: built with -DSERVICE=axpy it serves
-the axpy interface on \pipe\axpy. To serve several interfaces on one
+serviced.c is the generic service wrapper that every service is built with.
+It has nothing specific to any service: compile it in the service's own
+directory with -DSERVICE=<interface>, and link it with that interface's
+coder and stubs. Built with -DSERVICE=axpy it serves the axpy interface on
+\pipe\axpy. To serve several interfaces on one
 pipe, name the pipe and list them:
 
   -DSERVICE=lsarpc -DSERVICE_INTERFACES='X(lsa) X(dssetup)'
