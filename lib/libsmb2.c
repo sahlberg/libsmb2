@@ -4453,13 +4453,7 @@ disconnect_cb_2(struct smb2_context *smb2, int status,
 
         dc_data->cb(smb2, 0, NULL, dc_data->cb_data);
         free(dc_data);
-        if (smb2->change_fd) {
-                smb2->change_fd(smb2, smb2->fd, SMB2_DEL_FD);
-        }
-        close(smb2->fd);
-        smb2->fd = SMB2_INVALID_SOCKET;
-        smb2_quic_reset(smb2);
-        smb2_rdma_reset(smb2);
+        smb2_close_context(smb2);
 }
 
 static void
