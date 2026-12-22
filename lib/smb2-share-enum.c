@@ -630,13 +630,14 @@ share_enum_got_data(struct share_enum *se, const uint8_t *data, size_t len)
 
         /* walk the fragments received so far */
         while (1) {
-                const uint8_t *frag = se->rbuf + off;
+                const uint8_t *frag;
                 uint16_t frag_len;
                 int be;
 
                 if (se->rlen - off < DCE_HDR_LEN) {
                         break;
                 }
+                frag = se->rbuf + off;
                 be = !(frag[4] & DCE_DREP_LE);
                 frag_len = se_get_u16(frag + 8, be);
                 if (frag[0] != 5 || frag_len < DCE_HDR_LEN) {
