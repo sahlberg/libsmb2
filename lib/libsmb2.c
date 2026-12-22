@@ -4670,6 +4670,14 @@ smb2_echo_async(struct smb2_context *smb2,
                 free(echo_data);
                 return -ENOMEM;
         }
+        /*
+         * An ECHO needs no session. Send it outside of ours, as Samba and
+         * the Linux client do: older ksmbd does not look the session up and
+         * answers unsigned and in the clear.
+         */
+        pdu->header.session_id = 0;
+        pdu->never_sign = 1;
+        pdu->seal = 0;
         smb2_queue_pdu(smb2, pdu);
         if (smb2->queue_rejected) {
                 free(echo_data);

@@ -1548,6 +1548,9 @@ int smb2_server_side_copy(struct smb2_context *smb2,
 /*
  * Async echo()
  *
+ * The ECHO is sent outside the session: it tells that the server still answers
+ * on the connection, not that the session is still valid.
+ *
  * Returns
  *  0     : The operation was initiated. Result of the operation will be
  *          reported through the callback function.
