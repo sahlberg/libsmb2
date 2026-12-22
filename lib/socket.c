@@ -478,6 +478,21 @@ smb2_is_break_notification(const struct smb2_header *hdr)
                 (hdr->flags & SMB2_FLAGS_SERVER_TO_REDIR);
 }
 
+/*
+ * The reply to an ECHO that smb2_echo_async() sent outside the session: there
+ * is no key to sign or encrypt it with. pdu is the request, or NULL when it
+ * has timed out and the reply is about to be skipped.
+ */
+static int
+smb2_is_sessionless_echo_reply(struct smb2_context *smb2, struct smb2_pdu *pdu)
+{
+        return !smb2_is_server(smb2) &&
+                smb2->hdr.command == SMB2_ECHO &&
+                smb2->hdr.status != SMB2_STATUS_PENDING &&
+                (pdu == NULL || (pdu->header.command == SMB2_ECHO &&
+                                 pdu->header.session_id == 0));
+}
+
 typedef ssize_t (*read_func)(struct smb2_context *smb2,
                              const struct iovec *iov, int iovcnt);
 
@@ -723,9 +738,12 @@ read_more_data:
                         return -1;
                 }
                 /* once sealing keys exist, refuse any PDU that did not arrive inside a transform,
-                 * except a break notification, which a server never encrypts */
+                 * except a break notification, which a server never encrypts, and the reply to an ECHO
+                 * that we sent outside the session */
                 if (!smb2_is_server(smb2) && smb2->seal &&
                     smb2->enc_keys_ready && smb2->enc == NULL &&
+                    !smb2_is_sessionless_echo_reply(smb2,
+                                smb2_find_pdu(smb2, smb2->hdr.message_id)) &&
                     !smb2_is_break_notification(&smb2->hdr)) {
                         smb2_set_error(smb2, "Unencrypted PDU received on an "
                                        "encrypted session");
@@ -1229,6 +1247,7 @@ read_more_data:
         if (smb2->sign &&
             (smb2->hdr.command != SMB2_NEGOTIATE) &&
             (smb2->hdr.command != SMB2_SESSION_SETUP) &&
+            !smb2_is_sessionless_echo_reply(smb2, pdu) &&
             !(smb2_is_server(smb2) && smb2->hdr.session_id != smb2->session_id) &&
             /* a server that no longer has the session has no key to sign
              * this with: the status is passed on (Samba does the same) */
