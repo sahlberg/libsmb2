@@ -2506,7 +2506,9 @@ create_cb_2(struct smb2_context *smb2, int status,
 {
         struct create_cb_data *create_data = private_data;
 
-        if (create_data->status == SMB2_STATUS_SUCCESS) {
+        if (create_data->status == SMB2_STATUS_SUCCESS &&
+            status != SMB2_STATUS_SUCCESS) {
+                smb2_set_nterror(smb2, status, "%s", nterror_to_str(status));
                 create_data->status = status;
         }
         create_unref(smb2, create_data);
@@ -2535,6 +2537,8 @@ smb2_unlink_internal(struct smb2_context *smb2, const char *path,
 {
         struct create_cb_data *create_data;
         struct smb2_create_request cr_req;
+        struct smb2_set_info_request si_req;
+        struct smb2_file_disposition_info fdi;
         struct smb2_close_request cl_req;
         struct smb2_pdu *pdu, *next_pdu;
 
@@ -2570,8 +2574,12 @@ smb2_unlink_internal(struct smb2_context *smb2, const char *path,
          * way posix unlink() does. This is ignored for files that are not
          * reparse points.
          */
-        cr_req.create_options = SMB2_FILE_DELETE_ON_CLOSE |
-                SMB2_FILE_OPEN_REPARSE_POINT;
+        cr_req.create_options = SMB2_FILE_OPEN_REPARSE_POINT;
+        if (is_dir) {
+                cr_req.create_options |= SMB2_FILE_DIRECTORY_FILE;
+        } else {
+                cr_req.create_options |= SMB2_FILE_DELETE_ON_CLOSE;
+        }
         cr_req.name = path;
 
         pdu = smb2_cmd_create_async(smb2, &cr_req, create_cb_1, create_data);
@@ -2579,6 +2587,33 @@ smb2_unlink_internal(struct smb2_context *smb2, const char *path,
                 smb2_set_error(smb2, "Failed to create create command");
                 free(create_data);
                 return -ENOMEM;
+        }
+        create_data->pending = 1;
+
+        if (is_dir) {
+                /*
+                 * FILE_DELETE_ON_CLOSE silently leaves a directory that is
+                 * not empty; setting the disposition fails for it.
+                 */
+                fdi.delete_pending = 1;
+
+                memset(&si_req, 0, sizeof(struct smb2_set_info_request));
+                si_req.info_type = SMB2_0_INFO_FILE;
+                si_req.file_info_class = SMB2_FILE_DISPOSITION_INFORMATION;
+                memcpy(si_req.file_id, compound_file_id, SMB2_FD_SIZE);
+                si_req.input_data = &fdi;
+                si_req.buffer_length = sizeof(fdi);
+
+                next_pdu = smb2_cmd_set_info_async(smb2, &si_req, create_cb_2,
+                                                   create_data);
+                if (next_pdu == NULL) {
+                        smb2_set_error(smb2, "Failed to create set-info command");
+                        smb2_free_pdu(smb2, pdu);
+                        free(create_data);
+                        return -ENOMEM;
+                }
+                smb2_add_compound_pdu(smb2, pdu, next_pdu);
+                create_data->pending++;
         }
 
         memset(&cl_req, 0, sizeof(struct smb2_close_request));
@@ -2593,8 +2628,8 @@ smb2_unlink_internal(struct smb2_context *smb2, const char *path,
                 return -ENOMEM;
         }
         smb2_add_compound_pdu(smb2, pdu, next_pdu);
+        create_data->pending++;
 
-        create_data->pending = 2;
         smb2_queue_pdu(smb2, pdu);
         if (smb2->queue_rejected) {
                 free(create_data);
