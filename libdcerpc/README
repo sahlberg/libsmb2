@@ -1,6 +1,3 @@
-libdcerpc is considered EXPERIMENTAL at this point.
-The API is unstable and subject to change.
-
 libdcerpc is a DCE/RPC library. It uses libsmb2 named pipes as
 transport and implements NDR32/NDR64 as well as YAML and JSON coders for
 the srvsvc, lsarpc, samr, dssetup, netlogon, winreg, wkssvc and epm
