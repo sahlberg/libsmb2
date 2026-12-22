@@ -64,9 +64,16 @@ struct dcerpc_server_call;
 #define DCERPC_FAULT_ACCESS_DENIED    0x00000005U
 #define DCERPC_FAULT_NDR              0x000006f7U
 #define DCERPC_FAULT_CONTEXT_MISMATCH 0x1c00001aU
+#define DCERPC_FAULT_REMOTE_NO_MEMORY 0x1c00001bU
 #define DCERPC_FAULT_OP_RNG_ERROR     0x1c010002U
 #define DCERPC_FAULT_UNK_IF           0x1c010003U
 #define DCERPC_FAULT_PROTO_ERROR      0x1c01000bU
+
+/*
+ * Returned by a stub that cannot answer yet, for example because it has to
+ * look something up elsewhere: see dcerpc_server_add_interface().
+ */
+#define DCERPC_SERVER_STUB_PENDING    (-2)
 
 /*
  * Raw dispatcher for an interface: called for every complete REQUEST.
@@ -121,6 +128,12 @@ const char *dcerpc_server_get_pipe_name(struct dcerpc_server *srv);
  * status (DCERPC_FAULT_*) to send that instead, or -1 for
  * DCERPC_FAULT_OTHER. Opnums without a stub are faulted with
  * DCERPC_FAULT_OP_RNG_ERROR.
+ *
+ * A stub that cannot answer yet keeps the call and returns
+ * DCERPC_SERVER_STUB_PENDING. Nothing is sent, and what it was given and
+ * put in the reply is freed. The call must then be finished, once the stub
+ * has returned, with exactly one of dcerpc_server_call_rerun(), which runs
+ * the stub again, dcerpc_server_call_fault() and dcerpc_server_call_drop().
  *
  * flavors is a DCERPC_SERVER_* mask. Returns 0, or -1 if the interface is
  * already served.
@@ -188,6 +201,16 @@ int dcerpc_server_call_reply(struct dcerpc_server_call *call,
                              const uint8_t *stub, size_t len);
 int dcerpc_server_call_fault(struct dcerpc_server_call *call,
                              uint32_t status);
+/*
+ * Decode the request of a call whose stub returned
+ * DCERPC_SERVER_STUB_PENDING again and run the stub again, which this time
+ * can answer (or return DCERPC_SERVER_STUB_PENDING once more). If the pipe
+ * is gone the call is only freed. Not for calls of a raw interface. Return
+ * 0, or -1 if the output could not be queued.
+ */
+int dcerpc_server_call_rerun(struct dcerpc_server_call *call);
+/* Free a call without sending anything. */
+void dcerpc_server_call_drop(struct dcerpc_server_call *call);
 
 #ifdef __cplusplus
 }

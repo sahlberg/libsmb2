@@ -79,6 +79,7 @@ dcerpc_services
 dcerpc_pdu_server_call
 dcerpc_server_add_interface
 dcerpc_server_add_raw_interface
+dcerpc_server_call_drop
 dcerpc_server_call_fault
 dcerpc_server_call_flags
 dcerpc_server_call_get_pipe
@@ -86,6 +87,7 @@ dcerpc_server_call_interface
 dcerpc_server_call_opnum
 dcerpc_server_call_reply
 dcerpc_server_call_reply_flags
+dcerpc_server_call_rerun
 dcerpc_server_call_stub
 dcerpc_server_create
 dcerpc_server_destroy

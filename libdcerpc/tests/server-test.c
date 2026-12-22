@@ -240,6 +240,10 @@ read_response(struct dcerpc_server_pipe *pipe, uint8_t *stub,
 
 static const char *flat_name = "EXAMPLE";
 
+/* The next stub_pend dssetup calls are left pending, in pended */
+static int stub_pend;
+static struct dcerpc_server_call *pended;
+
 static int
 dssetup_stub(struct dcerpc_context *dce, struct dcerpc_pdu *pdu, void *req_p,
              void *rep_p)
@@ -255,6 +259,13 @@ dssetup_stub(struct dcerpc_context *dce, struct dcerpc_pdu *pdu, void *req_p,
         }
         if (req->InfoLevel == 99) {
                 return (int)DCERPC_FAULT_ACCESS_DENIED;
+        }
+        if (stub_pend) {
+                stub_pend--;
+                pended = call;
+                /* discarded with the reply */
+                rep->status = 1;
+                return DCERPC_SERVER_STUB_PENDING;
         }
         u = dcerpc_alloc_data(pdu, sizeof(*u));
         if (u == NULL) {
@@ -796,6 +807,64 @@ test_raw_async(void)
         dcerpc_server_destroy(srv);
 }
 
+/* Write a level 1 dssetup request the stub leaves pending */
+static void
+write_pended(struct dcerpc_server_pipe *pipe, uint32_t call_id)
+{
+        struct buf b = { .le = 1 };
+        uint8_t stub[256];
+        size_t len = encode_req(0, 1, stub);
+
+        pended = NULL;
+        stub_pend = 1;
+        build_request(&b, 3, call_id, 0, 0, stub, len, len);
+        CHECK(dcerpc_server_pipe_write(pipe, b.data, b.len) == 0);
+        CHECK(pended != NULL);
+        CHECK(!dcerpc_server_pipe_has_output(pipe));
+}
+
+static void
+test_stub_pending(void)
+{
+        struct dcerpc_server *srv = make_server();
+        struct dcerpc_server_pipe *pipe;
+        uint8_t out[1024];
+        size_t len;
+        uint32_t fault;
+        int nfrags;
+
+        printf("pending stub: answered when it is run again\n");
+        pipe = bound_pipe(srv, 1, &ndr32_syntax, 4280);
+        write_pended(pipe, 60);
+        CHECK(dcerpc_server_pipe_calls_pending(pipe) == 1);
+        stub_pend = 1;
+        CHECK(dcerpc_server_call_rerun(pended) == 0);
+        CHECK(dcerpc_server_pipe_calls_pending(pipe) == 1);
+        CHECK(!dcerpc_server_pipe_has_output(pipe));
+        CHECK(dcerpc_server_call_rerun(pended) == 0);
+        CHECK(dcerpc_server_pipe_calls_pending(pipe) == 0);
+        len = read_response(pipe, out, &fault, &nfrags);
+        CHECK(fault == 0);
+        check_reply(0, 1, out, len);
+
+        printf("pending stub: faulted, and dropped\n");
+        write_pended(pipe, 61);
+        CHECK(dcerpc_server_call_fault(pended,
+                                       DCERPC_FAULT_REMOTE_NO_MEMORY) == 0);
+        read_response(pipe, out, &fault, &nfrags);
+        CHECK(fault == DCERPC_FAULT_REMOTE_NO_MEMORY);
+        write_pended(pipe, 62);
+        dcerpc_server_call_drop(pended);
+        CHECK(!dcerpc_server_pipe_has_output(pipe));
+        CHECK(dcerpc_server_pipe_calls_pending(pipe) == 0);
+
+        printf("pending stub: the pipe is destroyed before the rerun\n");
+        write_pended(pipe, 63);
+        dcerpc_server_pipe_destroy(pipe);
+        CHECK(dcerpc_server_call_rerun(pended) == 0);
+        dcerpc_server_destroy(srv);
+}
+
 /* What the log hook was called with */
 static int nlog;
 static int log_levels[256];
@@ -963,6 +1032,7 @@ int main(void)
         test_fragments();
         test_errors();
         test_raw_async();
+        test_stub_pending();
         test_log();
         if (failures) {
                 printf("%d check(s) failed\n", failures);

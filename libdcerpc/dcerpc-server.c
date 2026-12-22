@@ -1117,7 +1117,8 @@ dispatch_coders(struct dcerpc_server_call *call)
         if (req_pdu == NULL) {
                 srv_log(srv, DCERPC_SERVER_LOG_ERROR, "%s: out of memory",
                         proc->name);
-                return dcerpc_server_call_fault(call, DCERPC_FAULT_OTHER);
+                return dcerpc_server_call_fault(call,
+                                                DCERPC_FAULT_REMOTE_NO_MEMORY);
         }
         dcerpc_pdu_set_server_call(req_pdu, call);
         req = dcerpc_get_pdu_payload(req_pdu);
@@ -1156,9 +1157,17 @@ dispatch_coders(struct dcerpc_server_call *call)
                 srv_log(srv, DCERPC_SERVER_LOG_ERROR, "%s: out of memory",
                         proc->name);
                 dcerpc_free_pdu(dce, req_pdu);
-                return dcerpc_server_call_fault(call, DCERPC_FAULT_OTHER);
+                return dcerpc_server_call_fault(call,
+                                                DCERPC_FAULT_REMOTE_NO_MEMORY);
         }
         status = stub->fn(dce, req_pdu, req, rep);
+        if (status == DCERPC_SERVER_STUB_PENDING) {
+                srv_log(srv, DCERPC_SERVER_LOG_DEBUG, "%s: pending",
+                        proc->name);
+                free(rep);
+                dcerpc_free_pdu(dce, req_pdu);
+                return 0;
+        }
         if (status) {
                 if (status < 0) {
                         srv_log(srv, DCERPC_SERVER_LOG_ERROR,
@@ -1182,7 +1191,8 @@ dispatch_coders(struct dcerpc_server_call *call)
                         proc->name);
                 free(rep);
                 dcerpc_free_pdu(dce, req_pdu);
-                return dcerpc_server_call_fault(call, DCERPC_FAULT_OTHER);
+                return dcerpc_server_call_fault(call,
+                                                DCERPC_FAULT_REMOTE_NO_MEMORY);
         }
         dcerpc_set_request(rep_pdu, req);
         /* the reply's full pointers continue after the request's */
@@ -1212,6 +1222,25 @@ dispatch_coders(struct dcerpc_server_call *call)
         free(rep);
         dcerpc_free_pdu(dce, req_pdu);
         return rc;
+}
+
+int
+dcerpc_server_call_rerun(struct dcerpc_server_call *call)
+{
+        if (call->pipe == NULL) {
+                call_free(call);
+                return 0;
+        }
+        if (call->iface->fn) {
+                return dcerpc_server_call_fault(call, DCERPC_FAULT_OTHER);
+        }
+        return dispatch_coders(call);
+}
+
+void
+dcerpc_server_call_drop(struct dcerpc_server_call *call)
+{
+        call_free(call);
 }
 
 /* Dispatch a reassembled REQUEST; takes the stub */
