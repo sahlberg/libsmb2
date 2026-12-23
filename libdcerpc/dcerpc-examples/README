@@ -1,0 +1,246 @@
+Writing a request by hand
+=========================
+A request is the C structure of the call, from the header of the
+interface, written as YAML. This uses srvsvc-NetrShareEnum.yaml in this
+directory, which lists the shares of a server, as the example.
+
+There are two files to look in:
+
+  srvsvc.idl  The definition of the interface, in srvsvc/srvsvc.idl.
+  srvsvc.h    The C structures that are generated from it, installed as
+              <dcerpc/srvsvc.h>. In the source tree it is
+              srvsvc/dcerpc/srvsvc.h, once libdcerpc is built.
+
+The header has the names, the order and the nesting of the fields, and
+that is what the YAML follows. The IDL has what C can not express: which
+constants a field takes, which member of a union is used, how long an
+array is and what can be left out.
+
+The other interfaces have the same two files.
+
+The call
+--------
+In srvsvc.idl:
+
+  WERROR NetrShareEnum(
+          [in,unique] SRVSVC_HANDLE ServerName,
+          [in,out,ref] LPSHARE_ENUM_STRUCT InfoStruct,
+          [in] uint32_t PreferedMaximumLength,
+          [out,ref] uint32_t *TotalEntries,
+          [in,out,unique] uint32_t *ResumeHandle
+  );
+
+In srvsvc.h the parameters that are [in] are the request. TotalEntries is
+only [out], so it is in the reply, struct srvsvc_NetrShareEnum_rep:
+
+  struct srvsvc_NetrShareEnum_req {
+          char * ServerName;
+          struct srvsvc_SHARE_ENUM_STRUCT InfoStruct;
+          uint32_t PreferedMaximumLength;
+          uint32_t ResumeHandle;
+  };
+
+In YAML the first line is the interface and the call. Below it are all
+the fields, with the names and in the order of the header:
+
+  srvsvc.NetrShareEnum: Request
+    ServerName: \\fs1
+    InfoStruct:
+      ...
+    PreferedMaximumLength: 0xffffffff
+    ResumeHandle: 0
+
+A structure
+-----------
+InfoStruct is a structure, so it has only its name on the line and its
+own fields below it, indented. Look up its type.
+
+  srvsvc.idl:
+    typedef struct {
+            SHARE_INFO_LEVEL Level;
+            [switch_is(Level)] SHARE_ENUM_UNION ShareInfo;
+    } SHARE_ENUM_STRUCT, *LPSHARE_ENUM_STRUCT;
+
+  srvsvc.h:
+    struct srvsvc_SHARE_ENUM_STRUCT {
+            uint32_t Level;
+            union srvsvc_SHARE_ENUM_UNION ShareInfo;
+    };
+
+  YAML:
+    InfoStruct:
+      Level: SHARE_INFO_0
+      ShareInfo:
+        ...
+
+In the header Level is only a uint32_t. The IDL tells that it is a
+SHARE_INFO_LEVEL, and the header has the constants of that type:
+
+    enum srvsvc_SHARE_INFO_LEVEL {
+            SRVSVC_SHARE_INFO_0 = 0,
+            SRVSVC_SHARE_INFO_1 = 1,
+            ...
+
+In YAML the name is without the SRVSVC_ prefix, as in the IDL. The number
+can be used too.
+
+A union
+-------
+Of a union write only one member. [switch_is(Level)] above tells that
+Level selects it, and the IDL has the value for each member.
+
+  srvsvc.idl:
+    typedef [switch_type(SHARE_INFO_LEVEL)] union {
+            [case(SHARE_INFO_0)] LPSHARE_INFO_0_CONTAINER Level0;
+            [case(SHARE_INFO_1)] LPSHARE_INFO_1_CONTAINER Level1;
+            ...
+    } SHARE_ENUM_UNION;
+
+  srvsvc.h:
+    union srvsvc_SHARE_ENUM_UNION {
+            struct srvsvc_SHARE_INFO_0_CONTAINER Level0;
+            struct srvsvc_SHARE_INFO_1_CONTAINER Level1;
+            ...
+    };
+
+  YAML:
+    ShareInfo:
+      Level0:
+        ...
+
+An array
+--------
+An array is a pointer. [size_is(EntriesRead)] tells which field has the
+number of elements.
+
+  srvsvc.idl:
+    typedef struct {
+            uint32_t EntriesRead;
+            [size_is(EntriesRead)] LPSHARE_INFO_0 Buffer;
+    } SHARE_INFO_0_CONTAINER, *LPSHARE_INFO_0_CONTAINER;
+
+  srvsvc.h:
+    struct srvsvc_SHARE_INFO_0_CONTAINER {
+            uint32_t EntriesRead;
+            struct srvsvc_SHARE_INFO_0 * Buffer;
+    };
+
+  YAML:
+    Level0:
+      EntriesRead: 0
+      Buffer:
+
+The request has no shares in it, the server fills them in, so the array is
+empty: a count of 0 and nothing below the name. In the reply it has
+elements, and each one starts with "- ". A request with an array that is
+not empty is written in the same way, and the number has to match:
+
+    Level0:
+      EntriesRead: 2
+      Buffer:
+        - NetName: projects
+        - NetName: music
+
+When the elements are strings or SIDs and not structures they have no
+name:
+
+    Count: 2
+    Names:
+      - alice
+      - bob
+
+The whole request
+-----------------
+  srvsvc.NetrShareEnum: Request
+    ServerName: \\fs1
+    InfoStruct:
+      Level: SHARE_INFO_0
+      ShareInfo:
+        Level0:
+          EntriesRead: 0
+          Buffer:
+    PreferedMaximumLength: 0xffffffff
+    ResumeHandle: 0
+
+Send it with
+
+  dcerpc 'smb://user@fs1/IPC$/srvsvc' request.yaml
+
+To get the comments of the shares too, change Level to SHARE_INFO_1 and
+Level0 to Level1.
+
+"Expected EntriesRead but got Buffer" means that the field EntriesRead is
+missing, is misspelled or is not in the order of the header.
+
+Values
+------
+  Integers    Decimal, or hexadecimal with 0x.
+
+  Flags       Constants combined with |: STYPE_IPC | STYPE_SPECIAL.
+
+  char *      The string as it is, without quotes. Quotes are needed when
+              it has a " #", which starts a comment, or begins with a
+              quote or a #: "room # 1". Inside quotes \ is written as \\.
+
+  RPC_SID     S-1-5-32-544
+
+  dcerpc_uuid_t
+              12345678-1234-abcd-ef00-0123456789ab
+
+  struct dcerpc_context_handle
+              The fields are not named as in the header:
+
+                PolicyHandle:
+                  ContextHandleAttributes: 0
+                  UUID: @UUID@
+
+              @UUID@ is the UUID in the previous reply, see dcerpc(1).
+
+
+Shortcuts for advanced users
+============================
+srvsvc-NetrShareEnum.yaml is shorter than the request above, but sends
+exactly the same:
+
+  srvsvc.NetrShareEnum: Request
+    ServerName: \\fs1
+    InfoStruct:
+      Level: SHARE_INFO_0
+    PreferedMaximumLength: 0xffffffff
+    ResumeHandle: 0
+
+A field can be left out if it is a [unique] pointer in the IDL. Pointers
+inside structures and unions are [unique] when they do not say what they
+are, because srvsvc.idl has pointer_default(unique) at the top. The name
+of a type that starts with LP is a pointer. The header does not show any
+of this. For this request:
+
+  Field                  In srvsvc.idl                   Can be left out
+  ServerName             [unique]                        yes, NULL
+  InfoStruct             [ref]                           no
+  Level                  not a pointer                   no
+  ShareInfo              a union, see below              yes
+  Level0                 LPSHARE_INFO_0_CONTAINER        yes, all 0
+  EntriesRead            not a pointer                   no
+  Buffer                 LPSHARE_INFO_0                  yes, NULL
+  PreferedMaximumLength  not a pointer                   no
+  ResumeHandle           [unique]                        yes, 0
+
+So ResumeHandle could be left out of the example as well.
+
+  - An integer or a structure that is left out is sent as 0. A string or
+    an array is sent as a NULL pointer. For a string that is not the same
+    as an empty one: "Remark:" is an empty string, and no Remark at all is
+    NULL.
+
+  - A union can be left out when nothing is written for the member that is
+    selected and that member can be left out. With the member the name of
+    the union is needed too: ShareInfo, and Level0 below it.
+
+  - "no" means that the field is needed when the structure it is in is
+    written, even if it is 0. With Level0 there has to be an EntriesRead.
+
+Be careful with the spelling of the fields that can be left out. A
+misspelled one counts as left out, and if no required field follows it,
+there is no error: it and the rest of the request are ignored. To see
+what is really sent, use dcerpc -x, but note that this also sends it.
