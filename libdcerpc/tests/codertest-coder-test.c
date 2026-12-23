@@ -1202,6 +1202,89 @@ static int test_xdr_refuses_sid(void)
 }
 
 /*
+ * A string in XDR is UTF-8, whatever its characters are in NDR. What is not
+ * valid UTF-8 is neither sent nor accepted, nor is a NUL.
+ */
+static int test_xdr_strings(void)
+{
+        static const struct {
+                const char *str;
+                uint32_t len;
+                int valid;
+        } cases[] = {
+                { "", 0, 1 },
+                { "abc", 3, 1 },
+                { "abcd", 4, 1 },
+                /* 2, 3 and 4 byte sequences, the last a surrogate pair */
+                { "\xc3\xa9", 2, 1 },
+                { "\xe2\x82\xac", 3, 1 },
+                { "\xf0\x9f\x98\x80", 4, 1 },
+                { "\xe9", 1, 0 },                /* Latin-1 */
+                { "a\xe2\x82", 3, 0 },           /* cut short */
+                { "\xc0\xaf", 2, 0 },            /* overlong */
+                { "\xed\xa0\x80", 3, 0 },        /* a surrogate */
+                { "ab\0c", 4, 0 },
+        };
+        struct dcerpc_context *dce;
+        int failed = 0;
+        size_t i;
+
+        printf("XDR strings are UTF-8\n");
+        dce = dcerpc_create_context(NULL);
+        if (dce == NULL) {
+                return 1;
+        }
+        for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+                uint32_t len = cases[i].len, padded = (len + 3) & ~3u;
+                uint8_t wire[12] = { 0, 0, 0, (uint8_t)len };
+                char *in = (char *)(uintptr_t)cases[i].str, *out = NULL;
+                struct dcerpc_iovec iov = { 0 };
+                struct dcerpc_pdu *pdu;
+                int rc;
+
+                memcpy(wire + 4, cases[i].str, len);
+                pdu = dcerpc_allocate_pdu(dce, DCERPC_DECODE | ENCODING_XDR,
+                                          16);
+                if (pdu == NULL) {
+                        failed = 1;
+                        break;
+                }
+                iov.buf = wire;
+                iov.max_offset = 4 + padded;
+                rc = dcerpc_utf16z_coder("Name", dce, pdu, &iov, &out);
+                if ((rc == 0) != cases[i].valid ||
+                    (rc == 0 && strcmp(out, in))) {
+                        printf("  case %zu: decode returned %d\n", i, rc);
+                        failed = 1;
+                }
+                dcerpc_free_pdu(dce, pdu);
+
+                if (strlen(in) != len) {
+                        continue;
+                }
+                pdu = dcerpc_allocate_pdu(dce, DCERPC_ENCODE | ENCODING_XDR,
+                                          16);
+                if (pdu == NULL) {
+                        failed = 1;
+                        break;
+                }
+                memset(&iov, 0, sizeof(iov));
+                rc = dcerpc_utf16z_coder("Name", dce, pdu, &iov, &in);
+                if ((rc == 0) != cases[i].valid ||
+                    (rc == 0 && (iov.offset != 4 + padded ||
+                                 memcmp(iov.buf, wire, 4 + padded)))) {
+                        printf("  case %zu: encode returned %d\n", i, rc);
+                        failed = 1;
+                }
+                dcerpc_free_pdu(dce, pdu);
+                dcerpc_free_iovec(&iov);
+        }
+        printf("  %s\n", failed ? "FAIL" : "PASS");
+        dcerpc_destroy_context(dce);
+        return failed;
+}
+
+/*
  * A linked list is coded by recursion, so a reply with a very long one
  * must fail at the nesting limit instead of overflowing the stack.
  */
@@ -1413,6 +1496,7 @@ int main(void)
         ret |= test_growable_iovec();
         ret |= test_no_smb2();
         ret |= test_xdr_refuses_sid();
+        ret |= test_xdr_strings();
         ret |= test_deep_list();
         ret |= test_root_key();
         return run_coder_tests(test_cases,

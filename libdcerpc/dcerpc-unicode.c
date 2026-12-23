@@ -89,6 +89,19 @@ utf8_next(const unsigned char **s)
         return (int32_t)cp;
 }
 
+int
+dcerpc_utf8_is_valid(const char *utf8)
+{
+        const unsigned char *s = (const unsigned char *)utf8;
+
+        while (*s) {
+                if (utf8_next(&s) < 0) {
+                        return 0;
+                }
+        }
+        return 1;
+}
+
 struct dcerpc_utf16_buf *
 dcerpc_utf8_to_utf16(const char *utf8)
 {

@@ -40,7 +40,7 @@ enum {
         NDR32_BE,
         NDR64_LE,
         NDR64_BE,
-        /* only run for a case that has known-good XDR */
+        /* skipped for a case with a type that has no XDR form */
         XDR,
         NUM_FLAVORS
 };

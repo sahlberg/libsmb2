@@ -8157,7 +8157,8 @@ struct dcerpc_coders yaml_coders = {
  *     field coded before it; a byte array is opaque, padded to 4
  *   a [switch_is] union: only its arm, as the discriminant is the field
  *     coded before it
- *   a string: an XDR string, the UTF-8 bytes padded to 4
+ *   a string, of 8 or 16-bit characters: an XDR string, always in UTF-8,
+ *     without a NUL and padded to 4
  * Types only DCE/RPC has (SIDs, security descriptors, towers, blobs) have
  * no XDR form and fail.
  */
@@ -8350,6 +8351,11 @@ xdr_string_coder(char *name, struct dcerpc_context *ctx,
                                          name ? name : "");
                         return -1;
                 }
+                if (!dcerpc_utf8_is_valid(s)) {
+                        dcerpc_set_error(ctx, "XDR string %s is not UTF-8",
+                                         name ? name : "");
+                        return -1;
+                }
                 len = (uint32_t)slen;
                 if (dcerpc_set_uint32(ctx, pdu, iov, len)) {
                         return -1;
@@ -8378,6 +8384,12 @@ xdr_string_coder(char *name, struct dcerpc_context *ctx,
                 return -1;
         }
         s[len] = '\0';
+        /* A NUL in it would cut it short */
+        if (strlen(s) != len || !dcerpc_utf8_is_valid(s)) {
+                dcerpc_set_error(ctx, "XDR string %s is not UTF-8 text",
+                                 name ? name : "");
+                return -1;
+        }
         *sp = s;
         return 0;
 }

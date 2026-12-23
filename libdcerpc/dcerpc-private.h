@@ -36,6 +36,7 @@ struct dcerpc_utf16_buf {
         uint16_t val[1];
 };
 
+int dcerpc_utf8_is_valid(const char *utf8);
 /* NULL if utf8 is not valid UTF-8. Release with free(). */
 struct dcerpc_utf16_buf *dcerpc_utf8_to_utf16(const char *utf8);
 /* Unpaired surrogates become U+FFFD. Release with free(). */

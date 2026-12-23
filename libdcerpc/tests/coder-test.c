@@ -375,6 +375,28 @@ static void report_xfail(const char *test, const struct flavor *f, int ret,
         failures++;
 }
 
+/*
+ * Every case is also tried in XDR, without known-good data for most of them.
+ * The types that have no XDR form are refused.
+ */
+static void test_xdr(const struct test_case *tc, const struct flavor *f)
+{
+        /* a new context, so that an error is from this case */
+        struct dcerpc_context *dce = dcerpc_create_context(NULL);
+        int ret = dce ? test_yaml_ndr_yaml(dce, tc, f) : -1;
+
+        if (ret && dce && tc->ndr[XDR].data == NULL &&
+            strstr(dcerpc_get_error(dce), "XDR has no encoding for")) {
+                printf("  %-16s %s: SKIP (%s)\n", "YAML->XDR->YAML",
+                       f->name, dcerpc_get_error(dce));
+        } else {
+                report("YAML->XDR->YAML", f, ret);
+        }
+        if (dce) {
+                dcerpc_destroy_context(dce);
+        }
+}
+
 int run_coder_tests(const struct test_case *cases, int num_cases)
 {
         struct dcerpc_context *dce;
@@ -408,11 +430,11 @@ int run_coder_tests(const struct test_case *cases, int num_cases)
                         }
                 }
                 for (f = 0; f < NUM_FLAVORS; f++) {
-                        if (f == XDR && tc->ndr[f].data == NULL) {
+                        if (f == XDR) {
+                                test_xdr(tc, &flavors[f]);
                                 continue;
                         }
-                        report(f == XDR ? "YAML->XDR->YAML" :
-                               "YAML->NDR->YAML", &flavors[f],
+                        report("YAML->NDR->YAML", &flavors[f],
                                test_yaml_ndr_yaml(dce, tc, &flavors[f]));
                 }
         }
