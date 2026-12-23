@@ -7126,9 +7126,26 @@ json_union_coder(char *name, struct dcerpc_context *ctx,
                 return coder(name, ctx, pdu, iov, ptr);
         }
         if (pdu->direction == DCERPC_DECODE) {
-                if (json_expect_key(pdu, iov, name) < 0) {
+                ret = json_next_key(pdu, iov);
+                if (ret < 0) {
                         return -1;
                 }
+                if (ret > 0 || strcmp(pdu->json_key, name)) {
+                        /* Can be left out if nothing in the arm is set */
+                        char *key = pdu->json_key;
+
+                        dcerpc_set_switch_is(pdu, *switch_is);
+                        if (coder(name, ctx, pdu, iov, ptr)) {
+                                return -1;
+                        }
+                        if (pdu->json_key != key) {
+                                printf("Wrong JSON key: expected %s but got %s\n",
+                                       name, key);
+                                return -1;
+                        }
+                        return 0;
+                }
+                pdu->json_key = NULL;
                 if (json_expect_char(iov, '{') < 0) {
                         return -1;
                 }
@@ -7868,9 +7885,19 @@ yaml_union_coder(char *name, struct dcerpc_context *ctx,
         }
         if (pdu->direction == DCERPC_DECODE) {
                 if (strcmp(pdu->yaml_key,  name)) {
-                        printf("Wrong YAML key encountered for union. Expected %s but got %s\n",
-                               name, pdu->yaml_key);
-                        return -1;
+                        /* Can be left out if nothing in the arm is set */
+                        char *key = pdu->yaml_key;
+
+                        dcerpc_set_switch_is(pdu, *switch_is);
+                        if (coder(name, ctx, pdu, iov, ptr)) {
+                                return -1;
+                        }
+                        if (pdu->yaml_key != key) {
+                                printf("Wrong YAML key encountered for union. Expected %s but got %s\n",
+                                       name, key);
+                                return -1;
+                        }
+                        return 0;
                 }
                 pdu->yaml_key = NULL;
                 yaml_next_kv(pdu, iov);

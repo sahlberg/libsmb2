@@ -42,6 +42,8 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
+#include <string.h>
 
 #include <dcerpc/dcerpc.h>
 #include <dcerpc/srvsvc.h>
@@ -7956,8 +7958,137 @@ static const struct test_case test_cases[] = {
           0, NULL },
 };
 
+/*
+ * ShareInfo can be left out of the text when nothing in its arm is set:
+ * the request is the same as with an empty Level0. An arm needs it.
+ */
+static int test_union_left_out(void)
+{
+        static const struct {
+                const char *name;
+                uint32_t encoding;
+                const char *text;
+                int ok;
+        } texts[] = {
+                { "YAML, no arm", ENCODING_YAML,
+                  "NetrShareEnum: Request\n"
+                  "  ServerName: \\\\WIN16-1\n"
+                  "  InfoStruct:\n"
+                  "    Level: SHARE_INFO_0\n"
+                  "    ShareInfo:\n"
+                  "  PreferedMaximumLength: 0xffffffff\n"
+                  "  ResumeHandle: 0\n", 1 },
+                { "YAML, no union", ENCODING_YAML,
+                  "NetrShareEnum: Request\n"
+                  "  ServerName: \\\\WIN16-1\n"
+                  "  InfoStruct:\n"
+                  "    Level: SHARE_INFO_0\n"
+                  "  PreferedMaximumLength: 0xffffffff\n"
+                  "  ResumeHandle: 0\n", 1 },
+                { "YAML, an arm without its union", ENCODING_YAML,
+                  "NetrShareEnum: Request\n"
+                  "  ServerName: \\\\WIN16-1\n"
+                  "  InfoStruct:\n"
+                  "    Level: SHARE_INFO_0\n"
+                  "    Level0:\n"
+                  "      EntriesRead: 0\n"
+                  "  PreferedMaximumLength: 0xffffffff\n"
+                  "  ResumeHandle: 0\n", 0 },
+                { "YAML, misspelled union", ENCODING_YAML,
+                  "NetrShareEnum: Request\n"
+                  "  ServerName: \\\\WIN16-1\n"
+                  "  InfoStruct:\n"
+                  "    Level: SHARE_INFO_0\n"
+                  "    ShareInf:\n"
+                  "  PreferedMaximumLength: 0xffffffff\n"
+                  "  ResumeHandle: 0\n", 0 },
+                { "JSON, no arm", ENCODING_JSON,
+                  "{ \"NetrShareEnum\": {\n"
+                  "  \"ServerName\": \"\\\\\\\\WIN16-1\",\n"
+                  "  \"InfoStruct\": { \"Level\": \"SHARE_INFO_0\",\n"
+                  "                  \"ShareInfo\": { } },\n"
+                  "  \"PreferedMaximumLength\": 4294967295,\n"
+                  "  \"ResumeHandle\": 0 } }\n", 1 },
+                { "JSON, no union", ENCODING_JSON,
+                  "{ \"NetrShareEnum\": {\n"
+                  "  \"ServerName\": \"\\\\\\\\WIN16-1\",\n"
+                  "  \"InfoStruct\": { \"Level\": \"SHARE_INFO_0\" },\n"
+                  "  \"PreferedMaximumLength\": 4294967295,\n"
+                  "  \"ResumeHandle\": 0 } }\n", 1 },
+                { "JSON, an arm without its union", ENCODING_JSON,
+                  "{ \"NetrShareEnum\": {\n"
+                  "  \"ServerName\": \"\\\\\\\\WIN16-1\",\n"
+                  "  \"InfoStruct\": { \"Level\": \"SHARE_INFO_0\",\n"
+                  "                  \"Level0\": { \"EntriesRead\": 0 } },\n"
+                  "  \"PreferedMaximumLength\": 4294967295,\n"
+                  "  \"ResumeHandle\": 0 } }\n", 0 },
+                { "JSON, misspelled union", ENCODING_JSON,
+                  "{ \"NetrShareEnum\": {\n"
+                  "  \"ServerName\": \"\\\\\\\\WIN16-1\",\n"
+                  "  \"InfoStruct\": { \"Level\": \"SHARE_INFO_0\",\n"
+                  "                  \"ShareInf\": { } },\n"
+                  "  \"PreferedMaximumLength\": 4294967295,\n"
+                  "  \"ResumeHandle\": 0 } }\n", 0 },
+        };
+        struct dcerpc_context *dce;
+        int failed = 0;
+        size_t i;
+
+        printf("A union with nothing in its arm can be left out\n");
+        dce = dcerpc_create_context(NULL);
+        if (dce == NULL) {
+                return 1;
+        }
+        for (i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
+                struct dcerpc_iovec in = {
+                        .buf = discard_const(texts[i].text),
+                        .max_offset = strlen(texts[i].text) + 1,
+                };
+                struct dcerpc_iovec out = {0};
+                struct dcerpc_pdu *dec, *enc;
+                int ok;
+
+                dec = dcerpc_allocate_pdu(dce,
+                                DCERPC_DECODE | texts[i].encoding,
+                                sizeof(struct srvsvc_NetrShareEnum_req));
+                enc = dcerpc_allocate_pdu(dce, DCERPC_ENCODE | ENCODING_NDR, 0);
+                if (dec == NULL || enc == NULL) {
+                        dcerpc_free_pdu(dce, dec);
+                        dcerpc_free_pdu(dce, enc);
+                        failed = 1;
+                        break;
+                }
+                ok = dcerpc_do_coder("NetrShareEnum", dce, dec, &in,
+                                     dcerpc_get_pdu_payload(dec),
+                                     srvsvc_NetrShareEnum_req_coder) == 0;
+                if (ok != texts[i].ok) {
+                        printf("  %s: %s\n", texts[i].name,
+                               ok ? "decoded" : "does not decode");
+                        failed = 1;
+                } else if (ok &&
+                           (dcerpc_do_coder("NetrShareEnum", dce, enc, &out,
+                                            dcerpc_get_pdu_payload(dec),
+                                            srvsvc_NetrShareEnum_req_coder) ||
+                            out.offset != sizeof(shenum_0_req_ndr32_le) ||
+                            memcmp(out.buf, shenum_0_req_ndr32_le,
+                                   sizeof(shenum_0_req_ndr32_le)))) {
+                        printf("  %s: wrong NDR\n", texts[i].name);
+                        failed = 1;
+                }
+                dcerpc_free_iovec(&out);
+                dcerpc_free_pdu(dce, enc);
+                dcerpc_free_pdu(dce, dec);
+        }
+        printf("  %s\n", failed ? "FAIL" : "PASS");
+        dcerpc_destroy_context(dce);
+        return failed;
+}
+
 int main(void)
 {
+        int ret = test_union_left_out();
+
         return run_coder_tests(test_cases,
-                               sizeof(test_cases) / sizeof(test_cases[0]));
+                               sizeof(test_cases) / sizeof(test_cases[0])) |
+                ret;
 }

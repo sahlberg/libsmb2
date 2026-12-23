@@ -1487,6 +1487,54 @@ static int test_root_key(void)
         return failed;
 }
 
+/*
+ * A union can be left out of the text if its arm is empty, not if the arm
+ * is a structure coded in place.
+ */
+static int test_union_left_out(void)
+{
+        static const struct {
+                uint32_t encoding;
+                const char *text;
+                int ok;
+        } texts[] = {
+                { ENCODING_YAML, "NamedArm: Request\n  Arm:\n"
+                  "    Level: ArmSmall\n    After: 2\n", 1 },
+                { ENCODING_YAML, "NamedArm: Request\n  Arm:\n"
+                  "    Level: ArmWide\n    After: 2\n", 0 },
+                { ENCODING_JSON, "{ \"NamedArm\": { \"Arm\": {\n"
+                  "  \"Level\": \"ArmSmall\", \"After\": 2 } } }\n", 1 },
+                { ENCODING_JSON, "{ \"NamedArm\": { \"Arm\": {\n"
+                  "  \"Level\": \"ArmWide\", \"After\": 2 } } }\n", 0 },
+        };
+        const struct dcerpc_procedure *proc;
+        struct dcerpc_context *dce;
+        int failed = 0;
+        size_t i;
+
+        printf("A union with an empty arm can be left out\n");
+        for (proc = codertest_procs; proc->name; proc++) {
+                if (proc->opnum == CODERTEST_NAMEDARM) {
+                        break;
+                }
+        }
+        dce = dcerpc_create_context(NULL);
+        if (dce == NULL || proc->name == NULL) {
+                return 1;
+        }
+        for (i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
+                if ((root_key_decode(dce, proc, texts[i].encoding,
+                                     texts[i].text) == 0) != texts[i].ok) {
+                        printf("  text %d %s\n", (int)i, texts[i].ok ?
+                               "does not decode" : "decodes");
+                        failed = 1;
+                }
+        }
+        printf("  %s\n", failed ? "FAIL" : "PASS");
+        dcerpc_destroy_context(dce);
+        return failed;
+}
+
 int main(void)
 {
         int ret = test_pdu_flags();
@@ -1499,6 +1547,7 @@ int main(void)
         ret |= test_xdr_strings();
         ret |= test_deep_list();
         ret |= test_root_key();
+        ret |= test_union_left_out();
         return run_coder_tests(test_cases,
                                sizeof(test_cases) / sizeof(test_cases[0])) |
                 ret;
