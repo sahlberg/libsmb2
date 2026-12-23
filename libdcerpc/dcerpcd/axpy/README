@@ -285,6 +285,9 @@ the result of the computation.
 That's it. Now the server is pretty much finished.
 Now we just add the generic service wrapper, ../serviced.c, and compile it.
 
+It needs ../onc.c too, and the coders for ../../oncrpc/oncrpc.idl and
+../../oncrpc/pmap/pmap.idl: see the Makefile.
+
 serviced.c needs to be compiled with `-DSERVICE=axpy` so it picks up `axpy_server.h`,
 registers \pipe\axpy over dcerpcd’s control socket, and serves the pipe itself with
 libdcerpc's server runtime: BIND, the NDR flavor the client asks for, and the

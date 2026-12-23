@@ -33,6 +33,10 @@
  * A TCP client that authenticates with Kerberos is the local user of the
  * same name, one that does not is nobody if the service allows that (see
  * serviced.h).
+ * If the IDL of an interface has a ncacn_onc_xdr endpoint and a program number,
+ * the service is also an ONC RPC server, on another TCP port (onc.c), and
+ * registers that with the portmapper of this host until it exits. These
+ * clients do not authenticate and are all nobody.
  * Non-root services skip switching and run stubs as themselves.
  */
 /*
@@ -79,6 +83,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #include <dcerpc/server.h>
 
 #include "dcerpcd_proto.h"
+#include "onc.h"
 #include "serviced.h"
 
 #ifdef SERVICE_INTERFACES
@@ -108,6 +113,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #define X(i)                                                            \
         extern p_syntax_id_t SERVICE_PASTE(i, _interface);              \
         extern const char *const SERVICE_PASTE(i, _endpoints)[];        \
+        extern const uint32_t SERVICE_PASTE(i, _program);               \
         extern struct dcerpc_procedure SERVICE_PASTE(i, _procs)[];      \
         extern struct dcerpc_stub SERVICE_PASTE(i, _stubs)[];
 SERVICE_INTERFACES
@@ -117,6 +123,7 @@ struct service_interface {
         const char *name;
         const p_syntax_id_t *iface;
         const char *const *endpoints;
+        const uint32_t *program;
         const struct dcerpc_procedure *procs;
         const struct dcerpc_stub *stubs;
 };
@@ -124,10 +131,11 @@ struct service_interface {
 static const struct service_interface service_interfaces[] = {
 #define X(i) { SERVICE_STR(i), &SERVICE_PASTE(i, _interface),           \
                SERVICE_PASTE(i, _endpoints),                            \
+               &SERVICE_PASTE(i, _program),                             \
                SERVICE_PASTE(i, _procs), SERVICE_PASTE(i, _stubs) },
         SERVICE_INTERFACES
 #undef X
-        { NULL, NULL, NULL, NULL, NULL }
+        { NULL, NULL, NULL, NULL, NULL, NULL }
 };
 
 #ifdef SERVICE_INIT
@@ -155,7 +163,9 @@ static struct service_pipe *pipes;
 struct service_conn {
         struct service_conn *next;
         int fd;
+        /* DCE/RPC, or ONC RPC if onc is set */
         struct dcerpc_server_pipe *rpc;
+        struct onc_conn *onc;
         enum {
                 CONN_NEW,               /* uid is not known yet */
                 CONN_ALLOWED,
@@ -174,6 +184,13 @@ struct service_conn {
 static struct dcerpc_server *tcp_srv;
 static int tcp_listen_fd = -1;
 static uint16_t tcp_port;
+/* The interfaces served over ONC RPC, ends with a NULL procs */
+static struct onc_program onc_programs[sizeof(service_interfaces) /
+                                       sizeof(service_interfaces[0])];
+static int num_onc_programs;
+static int onc_registered;      /* how many the portmapper knows */
+static int onc_listen_fd = -1;
+static uint16_t onc_port;
 static struct service_conn *conns;
 static int num_conns;
 
@@ -329,17 +346,18 @@ read_all(int fd, void *buf, size_t len)
 }
 
 /*
- * The port of the interface's ncacn_ip_tcp endpoint: 0 for any port, or -1
- * if it does not have one.
+ * The port of the interface's endpoint for this protocol, "ncacn_ip_tcp:" or
+ * "ncacn_onc_xdr:": 0 for any port, or -1 if it does not have one.
  */
 static int
-tcp_endpoint_port(const struct service_interface *si)
+endpoint_port(const struct service_interface *si, const char *protocol)
 {
+        size_t len = strlen(protocol);
         const char *const *ep;
 
         for (ep = si->endpoints; *ep; ep++) {
-                if (!strncmp(*ep, "ncacn_ip_tcp:", 13)) {
-                        return (*ep)[13] == '[' ? atoi(*ep + 14) : 0;
+                if (!strncmp(*ep, protocol, len)) {
+                        return (*ep)[len] == '[' ? atoi(*ep + len + 1) : 0;
                 }
         }
         return -1;
@@ -376,7 +394,8 @@ send_registration(int fd)
                         u->v4[2], u->v4[3], u->v4[4], u->v4[5],
                         u->v4[6], u->v4[7],
                         si->iface->vers, si->iface->vers_minor);
-                if (tcp_endpoint_port(si) >= 0 && len < sizeof(yaml)) {
+                if (endpoint_port(si, "ncacn_ip_tcp:") >= 0 &&
+                    len < sizeof(yaml)) {
                         len += (size_t)snprintf(yaml + len,
                                                 sizeof(yaml) - len,
                                                 "      tcp_port: %u\n",
@@ -654,61 +673,68 @@ handle_one_message(int fd)
 }
 
 /* ------------------------------------------------------------------ */
-/* DCE/RPC over TCP                                                    */
+/* DCE/RPC and ONC RPC over TCP                                        */
 /* ------------------------------------------------------------------ */
 
-/* Listen on port, or any if it is 0, for IPv6 and IPv4 */
+/*
+ * Listen on port, or any if it is 0, for IPv6 and IPv4. Returns the socket
+ * and in *bound the port.
+ */
 static int
-tcp_listen(int port)
+tcp_listen(int port, uint16_t *bound)
 {
         struct sockaddr_in6 in6;
         struct sockaddr_in in;
         struct sockaddr_storage ss;
         socklen_t len = sizeof(ss);
         int off = 0, on = 1;
+        int fd;
 
         memset(&in6, 0, sizeof(in6));
         in6.sin6_family = AF_INET6;
         in6.sin6_addr = in6addr_any;
         in6.sin6_port = htons((uint16_t)port);
-        tcp_listen_fd = socket(AF_INET6, SOCK_STREAM, 0);
-        if (tcp_listen_fd >= 0) {
-                setsockopt(tcp_listen_fd, SOL_SOCKET, SO_REUSEADDR, &on,
+        fd = socket(AF_INET6, SOCK_STREAM, 0);
+        if (fd >= 0) {
+                setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on,
                            sizeof(on));
-                if (setsockopt(tcp_listen_fd, IPPROTO_IPV6, IPV6_V6ONLY, &off,
+                if (setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off,
                                sizeof(off)) != 0 ||
-                    bind(tcp_listen_fd, (struct sockaddr *)&in6,
+                    bind(fd, (struct sockaddr *)&in6,
                          sizeof(in6)) != 0) {
-                        close(tcp_listen_fd);
-                        tcp_listen_fd = -1;
+                        close(fd);
+                        fd = -1;
                 }
         }
-        if (tcp_listen_fd < 0) {
+        if (fd < 0) {
                 /* no IPv6 on this host */
                 memset(&in, 0, sizeof(in));
                 in.sin_family = AF_INET;
                 in.sin_addr.s_addr = htonl(INADDR_ANY);
                 in.sin_port = htons((uint16_t)port);
-                tcp_listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-                if (tcp_listen_fd < 0) {
+                fd = socket(AF_INET, SOCK_STREAM, 0);
+                if (fd < 0) {
                         return -1;
                 }
-                setsockopt(tcp_listen_fd, SOL_SOCKET, SO_REUSEADDR, &on,
+                setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on,
                            sizeof(on));
-                if (bind(tcp_listen_fd, (struct sockaddr *)&in,
+                if (bind(fd, (struct sockaddr *)&in,
                          sizeof(in)) != 0) {
-                        return -1;
+                        goto fail;
                 }
         }
-        if (listen(tcp_listen_fd, 16) != 0 ||
-            fcntl(tcp_listen_fd, F_SETFL, O_NONBLOCK) != 0 ||
-            getsockname(tcp_listen_fd, (struct sockaddr *)&ss, &len) != 0) {
-                return -1;
+        if (listen(fd, 16) != 0 ||
+            fcntl(fd, F_SETFL, O_NONBLOCK) != 0 ||
+            getsockname(fd, (struct sockaddr *)&ss, &len) != 0) {
+                goto fail;
         }
-        tcp_port = ntohs(ss.ss_family == AF_INET6 ?
-                         ((struct sockaddr_in6 *)&ss)->sin6_port :
-                         ((struct sockaddr_in *)&ss)->sin_port);
-        return 0;
+        *bound = ntohs(ss.ss_family == AF_INET6 ?
+                       ((struct sockaddr_in6 *)&ss)->sin6_port :
+                       ((struct sockaddr_in *)&ss)->sin_port);
+        return fd;
+ fail:
+        close(fd);
+        return -1;
 }
 
 /*
@@ -782,13 +808,17 @@ conn_destroy(struct service_conn **cp)
         printf(SERVICE_NAME ": close tcp fd=%d\n", c->fd);
         *cp = c->next;
         num_conns--;
-        dcerpc_server_pipe_destroy(c->rpc);
+        if (c->onc) {
+                onc_conn_destroy(c->onc);
+        } else {
+                dcerpc_server_pipe_destroy(c->rpc);
+        }
         close(c->fd);
         free(c);
 }
 
 static void
-conn_accept(void)
+conn_accept(int listen_fd)
 {
         struct sockaddr_storage ss;
         socklen_t len = sizeof(ss);
@@ -797,7 +827,7 @@ conn_accept(void)
         int on = 1;
         int fd;
 
-        fd = accept(tcp_listen_fd, (struct sockaddr *)&ss, &len);
+        fd = accept(listen_fd, (struct sockaddr *)&ss, &len);
         if (fd < 0) {
                 return;
         }
@@ -807,11 +837,14 @@ conn_accept(void)
                 return;
         }
         c->fd = fd;
-        c->rpc = dcerpc_server_pipe_create(tcp_srv, c);
-        if (c->rpc == NULL || fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
-                if (c->rpc) {
-                        dcerpc_server_pipe_destroy(c->rpc);
+        if (fcntl(fd, F_SETFL, O_NONBLOCK) == 0) {
+                if (listen_fd == onc_listen_fd) {
+                        c->onc = onc_conn_create(onc_programs);
+                } else {
+                        c->rpc = dcerpc_server_pipe_create(tcp_srv, c);
                 }
+        }
+        if (c->rpc == NULL && c->onc == NULL) {
                 close(fd);
                 free(c);
                 return;
@@ -825,7 +858,8 @@ conn_accept(void)
                         NULL, 0, NI_NUMERICHOST) != 0) {
                 strcpy(host, "?");
         }
-        printf(SERVICE_NAME ": open tcp fd=%d from %s\n", fd, host);
+        printf(SERVICE_NAME ": open tcp fd=%d from %s%s\n", fd, host,
+               c->onc ? " (ONC RPC)" : "");
 }
 
 /* Send what the socket takes. Returns -1 if the connection is broken. */
@@ -838,9 +872,12 @@ conn_flush(struct service_conn *c)
 
                 if (c->out_pos == c->out_len) {
                         c->out_pos = 0;
-                        c->out_len = dcerpc_server_pipe_read(c->rpc, c->out,
-                                                             sizeof(c->out),
-                                                             &more);
+                        c->out_len = c->onc ?
+                                onc_conn_read(c->onc, c->out,
+                                              sizeof(c->out)) :
+                                dcerpc_server_pipe_read(c->rpc, c->out,
+                                                        sizeof(c->out),
+                                                        &more);
                         if (c->out_len == 0) {
                                 return 0;
                         }
@@ -853,6 +890,28 @@ conn_flush(struct service_conn *c)
                 }
                 c->out_pos += (size_t)n;
         }
+}
+
+/* An ONC RPC client is always nobody. Returns as rpc_write() does. */
+static int
+onc_write(struct service_conn *c, const uint8_t *data, size_t len)
+{
+        uid_t saved_euid;
+        int rc;
+
+        if (enter_request_uid(DCERPCD_UID_GUEST, &saved_euid) != 0) {
+                fprintf(stderr, SERVICE_NAME ": cannot be nobody: %s\n",
+                        strerror(errno));
+                return 1;
+        }
+        rc = onc_conn_write(c->onc, data, len, options.allow_nobody);
+        if (leave_request_uid(saved_euid) != 0) {
+                fprintf(stderr, SERVICE_NAME ": CRITICAL: failed to restore "
+                        "euid %u: %s\n", (unsigned)saved_euid,
+                        strerror(errno));
+                return -1;
+        }
+        return rc ? 1 : 0;
 }
 
 /*
@@ -875,7 +934,8 @@ conn_service(struct service_conn *c)
                 if (n <= 0) {
                         return 1;
                 }
-                rc = rpc_write(c->rpc, geteuid(), buf, (size_t)n);
+                rc = c->onc ? onc_write(c, buf, (size_t)n) :
+                        rpc_write(c->rpc, geteuid(), buf, (size_t)n);
                 if (rc) {
                         return rc;
                 }
@@ -893,7 +953,7 @@ conn_events(const struct service_conn *c)
 static int
 serve(int fd)
 {
-        struct pollfd pfd[2 + MAX_CONNS];
+        struct pollfd pfd[3 + MAX_CONNS];
         struct service_conn *c, **cp;
         int i, rc;
 
@@ -903,7 +963,9 @@ serve(int fd)
                 /* poll() ignores a negative fd */
                 pfd[1].fd = num_conns < MAX_CONNS ? tcp_listen_fd : -1;
                 pfd[1].events = POLLIN;
-                for (i = 2, c = conns; c; i++, c = c->next) {
+                pfd[2].fd = num_conns < MAX_CONNS ? onc_listen_fd : -1;
+                pfd[2].events = POLLIN;
+                for (i = 3, c = conns; c; i++, c = c->next) {
                         pfd[i].fd = c->fd;
                         pfd[i].events = conn_events(c);
                 }
@@ -923,7 +985,7 @@ serve(int fd)
                         }
                         return -1;
                 }
-                for (i = 2, cp = &conns; *cp; i++) {
+                for (i = 3, cp = &conns; *cp; i++) {
                         rc = pfd[i].revents ? conn_service(*cp) : 0;
                         if (rc < 0) {
                                 return -1;
@@ -936,7 +998,10 @@ serve(int fd)
                 }
                 /* last, as it adds to conns */
                 if (pfd[1].revents) {
-                        conn_accept();
+                        conn_accept(tcp_listen_fd);
+                }
+                if (pfd[2].revents && num_conns < MAX_CONNS) {
+                        conn_accept(onc_listen_fd);
                 }
         }
         return 0;
@@ -950,7 +1015,8 @@ usage(const char *prog)
                 "Register \\pipe\\" SERVICE_PIPE_NAME " with dcerpcd and "
                 "serve it. Interfaces with a\n"
                 "ncacn_ip_tcp endpoint in their IDL are also served on a "
-                "TCP port.\n"
+                "TCP port, and those with a ncacn_onc_xdr endpoint as an ONC "
+                "RPC program,\nregistered with the local portmapper.\n"
 #ifdef SERVICE_INIT
                 "  -c config    the service's config file\n"
 #endif
@@ -999,7 +1065,7 @@ create_tcp_endpoint(void)
         int want = -1;
 
         for (si = service_interfaces; si->name; si++) {
-                int port = tcp_endpoint_port(si);
+                int port = endpoint_port(si, "ncacn_ip_tcp:");
 
                 if (port < 0) {
                         continue;
@@ -1027,7 +1093,8 @@ create_tcp_endpoint(void)
         if (want < 0) {
                 return 0;
         }
-        if (tcp_listen(want) != 0) {
+        tcp_listen_fd = tcp_listen(want, &tcp_port);
+        if (tcp_listen_fd < 0) {
                 fprintf(stderr, SERVICE_NAME ": listen on TCP port %d: %s\n",
                         want, strerror(errno));
                 return -1;
@@ -1042,6 +1109,99 @@ create_tcp_endpoint(void)
         }
         printf(SERVICE_NAME ": listening on TCP port %u\n", tcp_port);
         return 0;
+}
+
+/* The ONC RPC endpoint, if any interface has one */
+static int
+create_onc_endpoint(void)
+{
+        const struct service_interface *si;
+        struct onc_program *p = onc_programs;
+        int want = -1;
+
+        for (si = service_interfaces; si->name; si++) {
+                int port = endpoint_port(si, "ncacn_onc_xdr:");
+
+                if (port < 0) {
+                        continue;
+                }
+                if (*si->program == 0) {
+                        fprintf(stderr, SERVICE_NAME ": %s has a "
+                                "ncacn_onc_xdr endpoint but no program()\n",
+                                si->name);
+                        return -1;
+                }
+                if (port > 65535 || (port && want > 0 && port != want)) {
+                        fprintf(stderr, SERVICE_NAME ": cannot serve %s on "
+                                "ONC RPC port %d\n", si->name, port);
+                        return -1;
+                }
+                if (want <= 0) {
+                        want = port;
+                }
+                p->program = *si->program;
+                p->version = si->iface->vers;
+                p->procs = si->procs;
+                p->stubs = si->stubs;
+                p++;
+                num_onc_programs++;
+        }
+        if (want < 0) {
+                return 0;
+        }
+        onc_listen_fd = tcp_listen(want, &onc_port);
+        if (onc_listen_fd < 0) {
+                fprintf(stderr, SERVICE_NAME ": listen on ONC RPC port %d: "
+                        "%s\n", want, strerror(errno));
+                return -1;
+        }
+        printf(SERVICE_NAME ": listening on ONC RPC port %u\n", onc_port);
+        return 0;
+}
+
+/* Not fatal: clients that know the port can do without the portmapper */
+static void
+register_onc_programs(void)
+{
+        const struct onc_program *p;
+        struct sockaddr_storage ss;
+        socklen_t len = sizeof(ss);
+        const char *error;
+        int ipv6;
+
+        if (num_onc_programs == 0) {
+                return;
+        }
+        ipv6 = getsockname(onc_listen_fd, (struct sockaddr *)&ss,
+                           &len) == 0 && ss.ss_family == AF_INET6;
+        for (; onc_registered < num_onc_programs; onc_registered++) {
+                p = &onc_programs[onc_registered];
+                if (onc_register(p->program, p->version, onc_port, ipv6,
+                                 &error)) {
+                        fprintf(stderr, SERVICE_NAME ": program %u version "
+                                "%u is not in the portmapper: %s\n",
+                                p->program, p->version, error);
+                        return;
+                }
+                printf(SERVICE_NAME ": program %u version %u is in the "
+                       "portmapper\n", p->program, p->version);
+        }
+}
+
+static void
+unregister_onc_programs(void)
+{
+        const struct onc_program *p;
+        const char *error;
+
+        while (onc_registered > 0) {
+                p = &onc_programs[--onc_registered];
+                if (onc_unregister(p->program, p->version, &error)) {
+                        fprintf(stderr, SERVICE_NAME ": program %u version "
+                                "%u is still in the portmapper: %s\n",
+                                p->program, p->version, error);
+                }
+        }
 }
 
 int
@@ -1099,7 +1259,8 @@ main(int argc, char *argv[])
         }
         signal(SIGPIPE, SIG_IGN);
 
-        if (create_endpoint() != 0 || create_tcp_endpoint() != 0) {
+        if (create_endpoint() != 0 || create_tcp_endpoint() != 0 ||
+            create_onc_endpoint() != 0) {
                 goto out;
         }
 
@@ -1135,11 +1296,13 @@ main(int argc, char *argv[])
         printf(SERVICE_NAME ": registered \\pipe\\" SERVICE_PIPE_NAME
                " with dcerpcd on %s\n", sock_path);
 
+        register_onc_programs();
         (void)serve(fd);
         printf(SERVICE_NAME ": shutting down\n");
         rc = 0;
 
 out:
+        unregister_onc_programs();
         while (pipes) {
                 pipe_destroy(&pipes);
         }
@@ -1154,6 +1317,9 @@ out:
         }
         if (tcp_listen_fd >= 0) {
                 close(tcp_listen_fd);
+        }
+        if (onc_listen_fd >= 0) {
+                close(onc_listen_fd);
         }
         if (fd >= 0) {
                 close(fd);

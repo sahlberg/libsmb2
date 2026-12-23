@@ -146,6 +146,15 @@ authenticate is "nobody", if the service allows that, else its calls fail
 with access denied. The service's init function decides, see serviced.h; the
 default is no. axpy has the setting allow_nobody in its config for it.
 
+ncacn_onc_xdr says that the interface is also served as ONC RPC with XDR
+over TCP. It needs a program number too, with program() in the IDL. The
+version of the program is the major version of the interface, and an opnum is
+a procedure number. The service listens on another port for it, and registers
+that with the portmapper (rpcbind) of the host until it exits. That is done
+through /var/run/rpcbind.sock and does not need root. These clients do not
+authenticate, so they are "nobody" and are only served if the service allows
+that.
+
 
 Access control
 --------------
@@ -168,7 +177,8 @@ do not exist, and all other calls with ERROR_NOT_SUPPORTED.
 serviced.c is the generic service wrapper that every service is built with.
 It has nothing specific to any service: compile it in the service's own
 directory with -DSERVICE=<interface>, and link it with that interface's
-coder and stubs. Built with -DSERVICE=axpy it serves the axpy interface on
+coder and stubs, onc.c, and the coders of oncrpc.idl and pmap.idl that onc.c
+needs (see axpy/Makefile). Built with -DSERVICE=axpy it serves the axpy interface on
 \pipe\axpy. To serve several interfaces on one
 pipe, name the pipe and list them:
 

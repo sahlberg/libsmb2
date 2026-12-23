@@ -4,7 +4,8 @@
 #
 #   config.idl → config_coder.c/h  (data-only)
 #   axpy.idl   → axpy_coder.c/h    (interface; stubs stay hand-written)
-#   axpy_stubs.c + ../serviced.c (-DSERVICE=axpy) → binary "axpy"
+#   ../../oncrpc/oncrpc.idl, pmap/pmap.idl → coders for ../onc.c
+#   axpy_stubs.c + ../serviced.c (-DSERVICE=axpy) + ../onc.c → binary "axpy"
 #   axpy-clnt.c + axpy_coder.o → binary "axpy-clnt" (sync)
 #   axpy-clnt-async.c + axpy_coder.o → binary "axpy-clnt-async"
 #   axpy_coder.c (-fPIC) → shared object "axpy_coder.so" for dlopen()
@@ -51,10 +52,17 @@ AXPY_STUBS_O = axpy_stubs.o
 SERVICED_C = ../serviced.c
 SERVICED_O = serviced.o
 
+# ONC RPC, a part of the service wrapper
+ONC_O = onc.o oncrpc_coder.o pmap_coder.o
+ONCRPC_IDL = ../../oncrpc/oncrpc.idl
+ONCRPC_GENERATED = oncrpc_coder.c oncrpc_coder.h oncrpc_server.h
+PMAP_IDL = ../../oncrpc/pmap/pmap.idl
+PMAP_GENERATED = pmap_coder.c pmap_coder.h pmap_server.h
+
 PROG = axpy
 CLNT = axpy-clnt
 CLNT_ASYNC = axpy-clnt-async
-OBJS = $(SERVICED_O) $(AXPY_STUBS_O) $(AXPY_CODER_O) $(CONFIG_CODER_O)
+OBJS = $(SERVICED_O) $(ONC_O) $(AXPY_STUBS_O) $(AXPY_CODER_O) $(CONFIG_CODER_O)
 CLNT_O = axpy-clnt.o
 CLNT_ASYNC_O = axpy-clnt-async.o
 
@@ -96,8 +104,23 @@ $(AXPY_CODER_O): $(AXPY_CODER_C) $(AXPY_CODER_H)
 $(AXPY_STUBS_O): $(AXPY_STUBS_C) ../serviced.h $(AXPY_SERVER_H) $(CONFIG_CODER_H)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ $(AXPY_STUBS_C)
 
+$(ONCRPC_GENERATED): $(ONCRPC_IDL) $(IDLCOMP_PY)
+	$(IDLCOMP) $(ONCRPC_IDL) -o oncrpc_coder.c
+
+$(PMAP_GENERATED): $(PMAP_IDL) $(IDLCOMP_PY)
+	$(IDLCOMP) $(PMAP_IDL) -o pmap_coder.c
+
+oncrpc_coder.o: oncrpc_coder.c oncrpc_coder.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ oncrpc_coder.c
+
+pmap_coder.o: pmap_coder.c pmap_coder.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ pmap_coder.c
+
+onc.o: ../onc.c ../onc.h oncrpc_coder.h pmap_coder.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c -o $@ ../onc.c
+
 # -I. so #include "axpy_server.h" / SERVICE_SERVER_H resolve.
-$(SERVICED_O): $(SERVICED_C) ../dcerpcd_proto.h ../serviced.h $(AXPY_SERVER_H)
+$(SERVICED_O): $(SERVICED_C) ../onc.h ../dcerpcd_proto.h ../serviced.h $(AXPY_SERVER_H)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -DSERVICE=$(SERVICE) \
 		-DSERVICE_INIT=$(SERVICE)_init -c -o $@ $(SERVICED_C)
 
@@ -111,3 +134,4 @@ clean:
 	rm -f $(PROG) $(CLNT) $(CLNT_ASYNC) $(AXPY_CODER_SO) $(OBJS) $(CLNT_O) $(CLNT_ASYNC_O)
 	rm -f $(CONFIG_CODER_C) $(CONFIG_CODER_H)
 	rm -f $(AXPY_CODER_C) $(AXPY_CODER_H) $(AXPY_SERVER_H)
+	rm -f $(ONCRPC_GENERATED) $(PMAP_GENERATED)
