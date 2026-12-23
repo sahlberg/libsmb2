@@ -317,6 +317,24 @@ static const uint8_t map_req_bad_tower_ndr32_le[] = {
         0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
         0x04, 0x00, 0x00, 0x00,
 };
+/* libdcerpc's own transport for ONC RPC with XDR */
+static const uint8_t map_req_onc_ndr32_le[] = {
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
+        0x4d, 0x00, 0x00, 0x00, 0x4d, 0x00, 0x00, 0x00,
+        0x05, 0x00, 0x13, 0x00, 0x0d, 0x81, 0xbb, 0x7a,
+        0x36, 0x44, 0x98, 0xf1, 0x35, 0xad, 0x32, 0x98,
+        0xf0, 0x38, 0x00, 0x10, 0x03, 0x02, 0x00, 0x02,
+        0x00, 0x00, 0x00, 0x13, 0x00, 0x0d, 0x46, 0xad,
+        0x23, 0x10, 0x80, 0xcb, 0xb6, 0x49, 0x8f, 0xfc,
+        0x11, 0x49, 0x01, 0xfa, 0x1f, 0x10, 0x01, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x80, 0x04,
+        0x00, 0x00, 0x0c, 0x35, 0x01, 0x01, 0x00, 0x07,
+        0x02, 0x00, 0xc0, 0x01, 0x01, 0x00, 0x09, 0x04,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00,
+};
 static const uint8_t map_req_odd_floor_ndr32_le[] = {
         0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00,
         0x4b, 0x00, 0x00, 0x00, 0x4b, 0x00, 0x00, 0x00,
@@ -556,6 +574,21 @@ static const char map_req_odd_floor_yaml[] =
         "    UUID: 00000000-0000-0000-0000-000000000000\n"
         "  MaxTowers: 4\n";
 
+static const char map_req_onc_yaml[] =
+        "Map: Request\n"
+        "  MapTower: \n"
+        "    NumFloors: 5\n"
+        "    Floors:\n"
+        "      - UUID 367abb81-9844-35f1-ad32-98f038001003 v2.0\n"
+        "      - XDR\n"
+        "      - ONC-RPC 800001\n"
+        "      - TCP 49153\n"
+        "      - IP 0.0.0.0\n"
+        "  EntryHandle: \n"
+        "    ContextHandleAttributes: 0\n"
+        "    UUID: 00000000-0000-0000-0000-000000000000\n"
+        "  MaxTowers: 4\n";
+
 static const char free_rep_yaml[] =
         "LookupHandleFree: Response\n"
         "  EntryHandle: \n"
@@ -634,6 +667,14 @@ static const struct test_case test_cases[] = {
           epm_Map_req_coder, sizeof(struct epm_Map_req),
           NULL, map_req_odd_floor_yaml,
           { { map_req_odd_floor_ndr32_le, sizeof(map_req_odd_floor_ndr32_le) },
+            { NULL, 0 },
+            { NULL, 0 },
+            { NULL, 0 } },
+          0, NULL },
+        { "ept_map request, ONC RPC", "Map",
+          epm_Map_req_coder, sizeof(struct epm_Map_req),
+          NULL, map_req_onc_yaml,
+          { { map_req_onc_ndr32_le, sizeof(map_req_onc_ndr32_le) },
             { NULL, 0 },
             { NULL, 0 },
             { NULL, 0 } },
@@ -736,6 +777,10 @@ test_towers(void)
         struct epm_twr_t http = { sizeof(http_tower), http_tower };
         struct epm_twr_t lrpc = { sizeof(lrpc_tower), lrpc_tower };
         struct epm_twr_t np = { sizeof(np_tower), np_tower };
+        /* in the request it follows the pointers and the counts */
+        struct epm_twr_t onc = { 77, (uint8_t *)map_req_onc_ndr32_le + 16 };
+        uint32_t program = 0;
+        uint16_t onc_port = 0;
         char *pipe = NULL, *host = NULL, *port = NULL, *ipv4 = NULL;
         char *http_ipv4 = NULL;
         uint16_t tcp_port = 0, http_port = 0;
@@ -763,7 +808,15 @@ test_towers(void)
                 dcerpc_epm_tower_get_ncalrpc(&np, NULL) &&
                 dcerpc_epm_tower_get_ncalrpc(&tcp, NULL) &&
                 dcerpc_epm_tower_get_ncacn_ip_tcp(&np, NULL, NULL) &&
-                dcerpc_epm_tower_get_ncacn_ip_tcp(&lrpc, NULL, NULL);
+                dcerpc_epm_tower_get_ncacn_ip_tcp(&lrpc, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncacn_onc_xdr(&onc, &program, NULL,
+                                                   &onc_port) == 0 &&
+                program == 800001 && onc_port == 49153 &&
+                dcerpc_epm_tower_get_ncacn_ip_tcp(&onc, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncacn_http(&onc, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncacn_np(&onc, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncacn_onc_xdr(&tcp, NULL, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncacn_onc_xdr(&np, NULL, NULL, NULL);
         free(pipe);
         free(host);
         free(port);

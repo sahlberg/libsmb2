@@ -29,6 +29,7 @@ dcerpc_epm_annotation_coder
 dcerpc_epm_tower_get_ncacn_http
 dcerpc_epm_tower_get_ncacn_ip_tcp
 dcerpc_epm_tower_get_ncacn_np
+dcerpc_epm_tower_get_ncacn_onc_xdr
 dcerpc_epm_tower_get_ncalrpc
 dcerpc_epm_twr_coder
 dcerpc_epm_twr_struct_coder

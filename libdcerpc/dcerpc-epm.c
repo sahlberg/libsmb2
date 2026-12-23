@@ -97,6 +97,13 @@ epm_get_be16(const uint8_t *p)
         return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
 
+static uint32_t
+epm_get_be32(const uint8_t *p)
+{
+        return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+               ((uint32_t)p[2] << 8) | p[3];
+}
+
 /*
  * Walk floors: each floor is lhs_count(2) + lhs + rhs_count(2) + rhs
  */
@@ -156,7 +163,7 @@ epm_tower_floor_at(const uint8_t *data, uint32_t len, int index,
  *     - TCP 49664
  *     - IP 192.168.124.91
  *
- * NDR32 and NDR64 are the UUIDs of these transfer syntaxes. A floor with
+ * NDR32, NDR64 and XDR are the UUIDs of these transfer syntaxes. A floor with
  * something else than its protocol usually has is shown as the protocol
  * identifier, and the rest of the left and the right hand side in hex, or
  * "-" if there is none: 0x10 - 666f6f
@@ -171,12 +178,14 @@ static const struct epm_floor_name {
                 EPM_RHS_MINOR,          /* a version of 0 */
                 EPM_RHS_PORT,
                 EPM_RHS_IP,
+                EPM_RHS_PROGRAM,
                 EPM_RHS_STRING
         } rhs;
 } epm_floor_names[] = {
         { "NCACN",   EPM_PROTOCOL_NCACN,      EPM_RHS_MINOR },
         { "NCADG",   EPM_PROTOCOL_NCADG,      EPM_RHS_MINOR },
         { "NCALRPC", EPM_PROTOCOL_NCALRPC,    EPM_RHS_MINOR },
+        { "ONC-RPC", EPM_PROTOCOL_ONC_RPC,    EPM_RHS_PROGRAM },
         { "TCP",     EPM_PROTOCOL_TCP,        EPM_RHS_PORT },
         { "UDP",     EPM_PROTOCOL_UDP,        EPM_RHS_PORT },
         { "HTTP",    EPM_PROTOCOL_HTTP,       EPM_RHS_PORT },
@@ -194,6 +203,8 @@ static const struct epm_syntax_name {
 } epm_syntax_names[] = {
         { "NDR32", "UUID 8a885d04-1ceb-11c9-9fe8-08002b104860 v2.0" },
         { "NDR64", "UUID 71710533-beba-4937-8319-b5dbef9ccc36 v1.0" },
+        /* libdcerpc's own, for ncacn_onc_xdr */
+        { "XDR",   "UUID 1023ad46-cb80-49b6-8ffc-114901fa1f10 v1.0" },
 };
 #define EPM_NUM_SYNTAX_NAMES \
         (sizeof(epm_syntax_names) / sizeof(epm_syntax_names[0]))
@@ -259,7 +270,7 @@ epm_put_le16(uint8_t *p, unsigned v)
 static int
 epm_floor_from_text(const char *text, uint8_t *out)
 {
-        unsigned int d[11], major, minor, port, ip[4];
+        unsigned int d[11], major, minor, port, program, ip[4];
         const struct epm_floor_name *f;
         const char *arg;
         uint8_t *rhs;
@@ -358,6 +369,18 @@ epm_floor_from_text(const char *text, uint8_t *out)
                 }
                 len = 4;
                 break;
+        case EPM_RHS_PROGRAM:
+                if (strlen(arg) > 10 ||
+                    sscanf(arg, "%10u%n", &program, &n) != 1 ||
+                    arg[n] != '\0') {
+                        return -1;
+                }
+                rhs[0] = (uint8_t)(program >> 24);
+                rhs[1] = (uint8_t)(program >> 16);
+                rhs[2] = (uint8_t)(program >> 8);
+                rhs[3] = (uint8_t)program;
+                len = 4;
+                break;
         default:
                 len = strlen(arg) + 1;
                 memcpy(rhs, arg, len);
@@ -443,6 +466,8 @@ epm_floor_to_text(const uint8_t *lhs, uint16_t lhs_len, const uint8_t *rhs,
         } else if (f && f->rhs == EPM_RHS_IP && rhs_len == 4) {
                 sprintf(text, "%s %u.%u.%u.%u", f->name, rhs[0], rhs[1],
                         rhs[2], rhs[3]);
+        } else if (f && f->rhs == EPM_RHS_PROGRAM && rhs_len == 4) {
+                sprintf(text, "%s %u", f->name, epm_get_be32(rhs));
         } else if (f && f->rhs == EPM_RHS_STRING &&
                    epm_is_text(rhs, rhs_len)) {
                 sprintf(text, "%s %s", f->name, (const char *)rhs);
@@ -851,9 +876,12 @@ dcerpc_epm_tower_get_ncalrpc(const struct epm_twr_t *twr, char **port_out)
         return 0;
 }
 
-/* ncacn_ip_tcp and ncacn_http towers differ only in the protocol of floor 4 */
+/*
+ * The towers with a port: rpc is the protocol of floor 3, and protocol that of
+ * floor 4
+ */
 static int
-epm_tower_get_port(const struct epm_twr_t *twr, uint8_t protocol,
+epm_tower_get_port(const struct epm_twr_t *twr, uint8_t rpc, uint8_t protocol,
                    char **ipv4_out, uint16_t *port_out)
 {
         const uint8_t *lhs, *rhs;
@@ -862,6 +890,13 @@ epm_tower_get_port(const struct epm_twr_t *twr, uint8_t protocol,
         char ipbuf[INET_ADDRSTRLEN];
 
         if (twr == NULL || twr->TowerOctetString == NULL) {
+                return -1;
+        }
+        if (epm_tower_floor_at(twr->TowerOctetString, twr->TowerLength,
+                               2, &lhs, &lh, &rhs, &rh)) {
+                return -1;
+        }
+        if (lh < 1 || lhs[0] != rpc) {
                 return -1;
         }
         if (epm_tower_floor_at(twr->TowerOctetString, twr->TowerLength,
@@ -898,14 +933,39 @@ int
 dcerpc_epm_tower_get_ncacn_ip_tcp(const struct epm_twr_t *twr,
                                   char **ipv4_out, uint16_t *port_out)
 {
-        return epm_tower_get_port(twr, EPM_PROTOCOL_TCP, ipv4_out, port_out);
+        return epm_tower_get_port(twr, EPM_PROTOCOL_NCACN, EPM_PROTOCOL_TCP,
+                                  ipv4_out, port_out);
 }
 
 int
 dcerpc_epm_tower_get_ncacn_http(const struct epm_twr_t *twr,
                                 char **ipv4_out, uint16_t *port_out)
 {
-        return epm_tower_get_port(twr, EPM_PROTOCOL_HTTP, ipv4_out, port_out);
+        return epm_tower_get_port(twr, EPM_PROTOCOL_NCACN, EPM_PROTOCOL_HTTP,
+                                  ipv4_out, port_out);
+}
+
+int
+dcerpc_epm_tower_get_ncacn_onc_xdr(const struct epm_twr_t *twr,
+                                   uint32_t *program_out,
+                                   char **ipv4_out, uint16_t *port_out)
+{
+        const uint8_t *lhs, *rhs;
+        uint16_t lh, rh;
+
+        if (twr == NULL || twr->TowerOctetString == NULL ||
+            epm_tower_floor_at(twr->TowerOctetString, twr->TowerLength,
+                               2, &lhs, &lh, &rhs, &rh) || rh != 4) {
+                return -1;
+        }
+        if (epm_tower_get_port(twr, EPM_PROTOCOL_ONC_RPC, EPM_PROTOCOL_TCP,
+                               ipv4_out, port_out)) {
+                return -1;
+        }
+        if (program_out) {
+                *program_out = epm_get_be32(rhs);
+        }
+        return 0;
 }
 
 /*

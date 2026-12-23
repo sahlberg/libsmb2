@@ -227,6 +227,7 @@ static void
 print_tower(const struct epm_twr_t *twr)
 {
         char *pipe = NULL, *host = NULL, *ipv4 = NULL, *lrpc = NULL;
+        uint32_t program = 0;
         uint16_t port = 0;
 
         if (dcerpc_epm_tower_get_ncacn_np(twr, &pipe, &host) == 0) {
@@ -256,6 +257,15 @@ print_tower(const struct epm_twr_t *twr)
                 printf("  transport:  ncacn_http\n");
                 printf("  address:    %s\n", ipv4 ? ipv4 : "");
                 printf("  port:       %u\n", (unsigned)port);
+                free(ipv4);
+                return;
+        }
+        if (dcerpc_epm_tower_get_ncacn_onc_xdr(twr, &program, &ipv4,
+                                               &port) == 0) {
+                printf("  transport:  ncacn_onc_xdr\n");
+                printf("  address:    %s\n", ipv4 ? ipv4 : "");
+                printf("  port:       %u\n", (unsigned)port);
+                printf("  program:    %u\n", (unsigned)program);
                 free(ipv4);
                 return;
         }

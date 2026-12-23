@@ -831,7 +831,8 @@ int dcerpc_epm_annotation_coder(char *name, struct dcerpc_context *dce,
  * On success for ncacn_np: *pipe_out is malloc'd pipe path (e.g. "\\pipe\\...").
  * On success for ncalrpc: *port_out is the malloc'd local port name.
  * On success for ncacn_ip_tcp and ncacn_http: *port_out is set; *ipv4_out is
- * malloc'd dotted IP.
+ * malloc'd dotted IP. ncacn_onc_xdr, which is ONC RPC with XDR, also has
+ * *program_out; the version of the program is that of the interface.
  * Returns 0 on success, -1 if the tower is not a recognized layout.
  */
 int dcerpc_epm_tower_get_ncacn_np(const struct epm_twr_t *twr,
@@ -842,6 +843,9 @@ int dcerpc_epm_tower_get_ncacn_ip_tcp(const struct epm_twr_t *twr,
                                       char **ipv4_out, uint16_t *port_out);
 int dcerpc_epm_tower_get_ncacn_http(const struct epm_twr_t *twr,
                                     char **ipv4_out, uint16_t *port_out);
+int dcerpc_epm_tower_get_ncacn_onc_xdr(const struct epm_twr_t *twr,
+                                       uint32_t *program_out,
+                                       char **ipv4_out, uint16_t *port_out);
 
 #ifdef __cplusplus
 }

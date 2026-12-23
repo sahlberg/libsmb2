@@ -42,6 +42,11 @@ const uint8_t PROTOCOL_SMB        = 0x0f;
 const uint8_t PROTOCOL_NAMED_PIPE = 0x10;
 const uint8_t PROTOCOL_NETBIOS    = 0x11;
 const uint8_t PROTOCOL_HTTP       = 0x1f;
+/*
+ * ONC RPC, in the place of NCACN. This is libdcerpc's own number and not an
+ * assigned one. Its right hand side is the program number, big-endian.
+ */
+const uint8_t PROTOCOL_ONC_RPC    = 0x80;
 
 /* The size of EPM_ANNOTATION, including its NUL */
 const uint32_t MAX_ANNOTATION_SIZE = 64;
