@@ -830,7 +830,8 @@ int dcerpc_epm_annotation_coder(char *name, struct dcerpc_context *dce,
  * Parse a tower returned by ept_Map / ept_Lookup.
  * On success for ncacn_np: *pipe_out is malloc'd pipe path (e.g. "\\pipe\\...").
  * On success for ncalrpc: *port_out is the malloc'd local port name.
- * On success for ncacn_ip_tcp: *port_out is set; *ipv4_out is malloc'd dotted IP.
+ * On success for ncacn_ip_tcp and ncacn_http: *port_out is set; *ipv4_out is
+ * malloc'd dotted IP.
  * Returns 0 on success, -1 if the tower is not a recognized layout.
  */
 int dcerpc_epm_tower_get_ncacn_np(const struct epm_twr_t *twr,
@@ -839,6 +840,8 @@ int dcerpc_epm_tower_get_ncalrpc(const struct epm_twr_t *twr,
                                  char **port_out);
 int dcerpc_epm_tower_get_ncacn_ip_tcp(const struct epm_twr_t *twr,
                                       char **ipv4_out, uint16_t *port_out);
+int dcerpc_epm_tower_get_ncacn_http(const struct epm_twr_t *twr,
+                                    char **ipv4_out, uint16_t *port_out);
 
 #ifdef __cplusplus
 }

@@ -26,6 +26,7 @@ dcerpc_destroy_context
 dcerpc_do_coder
 dcerpc_enum16_coder
 dcerpc_epm_annotation_coder
+dcerpc_epm_tower_get_ncacn_http
 dcerpc_epm_tower_get_ncacn_ip_tcp
 dcerpc_epm_tower_get_ncacn_np
 dcerpc_epm_tower_get_ncalrpc

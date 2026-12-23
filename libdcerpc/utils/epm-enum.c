@@ -252,6 +252,13 @@ print_tower(const struct epm_twr_t *twr)
                 free(ipv4);
                 return;
         }
+        if (dcerpc_epm_tower_get_ncacn_http(twr, &ipv4, &port) == 0) {
+                printf("  transport:  ncacn_http\n");
+                printf("  address:    %s\n", ipv4 ? ipv4 : "");
+                printf("  port:       %u\n", (unsigned)port);
+                free(ipv4);
+                return;
+        }
         printf("  transport:  (unrecognized tower, %u octets)\n",
                twr->TowerLength);
 }

@@ -714,15 +714,31 @@ static uint8_t np_tower[] = {
         0x47, 0x00,
 };
 
+/* ncacn_http: samr on port 49670 of a Windows domain controller */
+static uint8_t http_tower[] = {
+        0x05, 0x00, 0x13, 0x00, 0x0d, 0x78, 0x57, 0x34,
+        0x12, 0x34, 0x12, 0xcd, 0xab, 0xef, 0x00, 0x01,
+        0x23, 0x45, 0x67, 0x89, 0xac, 0x01, 0x00, 0x02,
+        0x00, 0x00, 0x00, 0x13, 0x00, 0x0d, 0x04, 0x5d,
+        0x88, 0x8a, 0xeb, 0x1c, 0xc9, 0x11, 0x9f, 0xe8,
+        0x08, 0x00, 0x2b, 0x10, 0x48, 0x60, 0x02, 0x00,
+        0x02, 0x00, 0x00, 0x00, 0x01, 0x00, 0x0b, 0x02,
+        0x00, 0x00, 0x00, 0x01, 0x00, 0x1f, 0x02, 0x00,
+        0xc2, 0x06, 0x01, 0x00, 0x09, 0x04, 0x00, 0x00,
+        0x00, 0x00, 0x00,
+};
+
 /* A tower is recognized by the parser for its transport and no other */
 static int
 test_towers(void)
 {
         struct epm_twr_t tcp = { sizeof(tcp_tower), tcp_tower };
+        struct epm_twr_t http = { sizeof(http_tower), http_tower };
         struct epm_twr_t lrpc = { sizeof(lrpc_tower), lrpc_tower };
         struct epm_twr_t np = { sizeof(np_tower), np_tower };
         char *pipe = NULL, *host = NULL, *port = NULL, *ipv4 = NULL;
-        uint16_t tcp_port = 0;
+        char *http_ipv4 = NULL;
+        uint16_t tcp_port = 0, http_port = 0;
         int ok;
 
         ok = dcerpc_epm_tower_get_ncacn_np(&np, &pipe, &host) == 0 &&
@@ -733,7 +749,16 @@ test_towers(void)
                 dcerpc_epm_tower_get_ncacn_ip_tcp(&tcp, &ipv4,
                                                   &tcp_port) == 0 &&
                 !strcmp(ipv4, "0.0.0.0") && tcp_port == 49664 &&
+                dcerpc_epm_tower_get_ncacn_http(&http, &http_ipv4,
+                                                &http_port) == 0 &&
+                !strcmp(http_ipv4, "0.0.0.0") && http_port == 49670 &&
                 dcerpc_epm_tower_get_ncacn_np(&lrpc, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncacn_np(&http, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncalrpc(&http, NULL) &&
+                dcerpc_epm_tower_get_ncacn_ip_tcp(&http, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncacn_http(&tcp, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncacn_http(&np, NULL, NULL) &&
+                dcerpc_epm_tower_get_ncacn_http(&lrpc, NULL, NULL) &&
                 dcerpc_epm_tower_get_ncacn_np(&tcp, NULL, NULL) &&
                 dcerpc_epm_tower_get_ncalrpc(&np, NULL) &&
                 dcerpc_epm_tower_get_ncalrpc(&tcp, NULL) &&
@@ -743,6 +768,7 @@ test_towers(void)
         free(host);
         free(port);
         free(ipv4);
+        free(http_ipv4);
         printf("%s: towers\n", ok ? "ok" : "FAIL");
         return !ok;
 }

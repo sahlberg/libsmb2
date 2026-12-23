@@ -851,9 +851,10 @@ dcerpc_epm_tower_get_ncalrpc(const struct epm_twr_t *twr, char **port_out)
         return 0;
 }
 
-int
-dcerpc_epm_tower_get_ncacn_ip_tcp(const struct epm_twr_t *twr,
-                           char **ipv4_out, uint16_t *port_out)
+/* ncacn_ip_tcp and ncacn_http towers differ only in the protocol of floor 4 */
+static int
+epm_tower_get_port(const struct epm_twr_t *twr, uint8_t protocol,
+                   char **ipv4_out, uint16_t *port_out)
 {
         const uint8_t *lhs, *rhs;
         uint16_t lh, rh;
@@ -867,7 +868,7 @@ dcerpc_epm_tower_get_ncacn_ip_tcp(const struct epm_twr_t *twr,
                                3, &lhs, &lh, &rhs, &rh)) {
                 return -1;
         }
-        if (lh < 1 || lhs[0] != EPM_PROTOCOL_TCP || rh < 2) {
+        if (lh < 1 || lhs[0] != protocol || rh < 2) {
                 return -1;
         }
         port = epm_get_be16(rhs);
@@ -891,6 +892,20 @@ dcerpc_epm_tower_get_ncacn_ip_tcp(const struct epm_twr_t *twr,
                 }
         }
         return 0;
+}
+
+int
+dcerpc_epm_tower_get_ncacn_ip_tcp(const struct epm_twr_t *twr,
+                                  char **ipv4_out, uint16_t *port_out)
+{
+        return epm_tower_get_port(twr, EPM_PROTOCOL_TCP, ipv4_out, port_out);
+}
+
+int
+dcerpc_epm_tower_get_ncacn_http(const struct epm_twr_t *twr,
+                                char **ipv4_out, uint16_t *port_out)
+{
+        return epm_tower_get_port(twr, EPM_PROTOCOL_HTTP, ipv4_out, port_out);
 }
 
 /*
