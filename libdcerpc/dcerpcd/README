@@ -161,6 +161,9 @@ services
 --------
 Services are generated mostly automatically by the idl compiler.
 See axpy/ and axpy/README for an example service.
+srvsvc/ is an example with one of the Windows interfaces and data that is
+built in. It answers NetrShareEnum, at levels 0 and 1, with three shares that
+do not exist, and all other calls with ERROR_NOT_SUPPORTED.
 
 serviced.c is the generic service wrapper that every service is built with.
 It has nothing specific to any service: compile it in the service's own
