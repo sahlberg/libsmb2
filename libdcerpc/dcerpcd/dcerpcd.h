@@ -218,7 +218,7 @@ int dcerpcd_auth_session_established(struct smb2_server *srvr,
                                      struct smb2_context *smb2);
 
 /*
- * Endpoint mapper registry (epm.c) — ncacn_np / named pipe transport only.
+ * Endpoint mapper registry (epm.c): ncacn_np and ncacn_ip_tcp endpoints.
  *
  * Maintains the list of registered endpoints and implements ept_* operations
  * against it. Full SMB named-pipe I/O for \pipe\epmapper is layered on later.
@@ -241,6 +241,15 @@ int dcerpcd_epm_register_np(const dcerpc_uuid_t *iface,
                             const char *annotation,
                             const char *host,
                             int owner_fd);
+
+/*
+ * Register a TCP port that owner_fd's service listens on: dcerpcd has
+ * nothing to do with its traffic.
+ */
+int dcerpcd_epm_register_tcp(const dcerpc_uuid_t *iface,
+                             uint16_t vers_major, uint16_t vers_minor,
+                             uint16_t port, const char *annotation,
+                             int owner_fd);
 
 /* Drop all EPM entries registered with the given owner_fd. */
 void dcerpcd_epm_unregister_by_owner(int owner_fd);

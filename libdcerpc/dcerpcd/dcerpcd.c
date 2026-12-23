@@ -5,7 +5,8 @@
  * Kerberos via GSSAPI. Config: /etc/dcerpcd/config (see config.c);
  * set "krb5: 0" in the CONFIG YAML to advertise NTLMSSP only.
  * Authenticated users must exist in the local account database (getpwnam).
- * Endpoint mapper: in-memory registry of ncacn_np endpoints (epm.c).
+ * Endpoint mapper: in-memory registry of ncacn_np and
+ * ncacn_ip_tcp endpoints (epm.c).
  * External services: Unix domain socket (default
  * /var/run/dcerpcd/dcerpcd.sock) for worker registration (external.c).
  *

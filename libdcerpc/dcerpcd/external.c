@@ -22,6 +22,10 @@
  *         version: 0.0
  *       - uuid: 3919286a-b10c-11d0-9ba8-00c04fd92ef5
  *         version: 0.0
+ *         tcp_port: 49152       # optional
+ * tcp_port says that the service also serves the interface as DCE/RPC over
+ * TCP (ncacn_ip_tcp), on a port it listens on itself. dcerpcd adds it to
+ * the endpoint mapper and does not see its traffic.
  * Reply (ASCII, not length-prefixed):
  *   OK\n
  *   or
@@ -88,6 +92,7 @@ struct reg_interface {
         dcerpc_uuid_t uuid;
         uint16_t vers_major;
         uint16_t vers_minor;
+        uint16_t tcp_port;      /* 0 if it is not served over TCP */
         char *uuid_str;
         char *version_str;
 };
@@ -280,6 +285,17 @@ parse_reg_yaml(char *body, struct reg_msg *out, char *err, size_t errlen)
                         } else if (!strcmp(key, "version")) {
                                 free(out->ifs[cur_if].version_str);
                                 out->ifs[cur_if].version_str = xstrdup(val);
+                        } else if (!strcmp(key, "tcp_port")) {
+                                char *end;
+                                unsigned long port = strtoul(val, &end, 10);
+
+                                if (*end != '\0' || port == 0 ||
+                                    port > 65535) {
+                                        snprintf(err, errlen, "interface %d: "
+                                                 "invalid tcp_port", cur_if);
+                                        return -1;
+                                }
+                                out->ifs[cur_if].tcp_port = (uint16_t)port;
                         }
                         continue;
                 }
@@ -591,7 +607,14 @@ apply_registration(struct ext_client *c, struct reg_msg *msg, char *err,
                                             tower_path,
                                             msg->annotation,
                                             NULL,
-                                            c->fd) != 0) {
+                                            c->fd) != 0 ||
+                    (msg->ifs[i].tcp_port &&
+                     dcerpcd_epm_register_tcp(&msg->ifs[i].uuid,
+                                              msg->ifs[i].vers_major,
+                                              msg->ifs[i].vers_minor,
+                                              msg->ifs[i].tcp_port,
+                                              msg->annotation,
+                                              c->fd) != 0)) {
                         dcerpcd_service_remove_by_fd(c->fd);
                         dcerpcd_epm_unregister_by_owner(c->fd);
                         snprintf(err, errlen, "epm register failed");
