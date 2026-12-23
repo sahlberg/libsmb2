@@ -5,7 +5,7 @@
   version(3.0),
   program(800001),
   helpstring("Server Service"),
-  endpoint("ncacn_np:[\\pipe\\srvsvc]", "ncacn_ip_tcp:"),
+  endpoint("ncacn_np:[\\pipe\\srvsvc]", "ncacn_ip_tcp:", "ncacn_onc_xdr:"),
   pointer_default(unique)
 ]
 interface srvsvc

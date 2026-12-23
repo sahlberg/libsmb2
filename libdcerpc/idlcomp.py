@@ -22,7 +22,8 @@ Supported:
     helpstring / annotation (registration text for dcerpcd serviced),
     program(n) (the ONC RPC program number, <iface>_PROGRAM)
     endpoint("ncacn_np:[\\pipe\\x]", "ncacn_ip_tcp:") may list several;
-    ncacn_ip_tcp without a port is a dynamic one
+    ncacn_ip_tcp without a port is a dynamic one, and so is ncacn_onc_xdr,
+    our own name for ONC RPC with XDR over TCP (see program)
   - several interface blocks in one file, e.g. the versions of a program;
     each has its own typedefs and C prefix (its name), and they all go
     into the one coder .c / .h / server .h
