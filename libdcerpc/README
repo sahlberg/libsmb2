@@ -26,6 +26,15 @@ A named pipe is protected by its SMB2 session. Over TCP use
 dcerpc_set_kerberos() to authenticate, and to sign or seal. Without it
 the client is anonymous. NTLM is not supported over TCP.
 
+ONC RPC programs
+================
+The DCE/RPC interfaces have program numbers from 800000 up, for use as ONC
+RPC programs. The version of the program is the major version of the
+interface. program() in the IDL file sets the number:
+
+  800000  epm, reserved
+  800001  srvsvc
+
 Platforms
 =========
 libdcerpc is Linux and FreeBSD only for now. It can not be built on Windows
