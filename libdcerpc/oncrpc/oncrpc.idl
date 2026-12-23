@@ -73,9 +73,9 @@ typedef struct {
 
 typedef struct {
 	uint32_t rpcvers;       /* must be equal to two (2) */
-	uint32_t prog;
+	[names(prog)] uint32_t prog;
 	uint32_t vers;
-	uint32_t proc;
+	[names(proc)] uint32_t proc;
 	opaque_auth cred;
 	opaque_auth verf;
 	/* procedure-specific parameters start here */

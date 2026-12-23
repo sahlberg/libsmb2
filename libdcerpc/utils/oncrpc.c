@@ -375,6 +375,36 @@ find_proc(struct dcerpc_procedure *procs, const char *yaml)
 }
 
 /*
+ * Show the program and procedure of a call with their names in its RPC
+ * header, as "800001 (srvsvc)"
+ */
+static void set_header_names(const struct program *prog,
+                             const struct dcerpc_procedure *proc)
+{
+        static struct dcerpc_uint32_pretty_printer_bitfield prog_name[2];
+        static struct dcerpc_uint32_pretty_printer_bitfield proc_name[2];
+        static char prog_text[80], proc_text[80];
+        const char *dot = strchr(proc->name, '.');
+
+        if (dot == NULL) {
+                return;
+        }
+        /* "<interface>.<procedure>" */
+        snprintf(prog_text, sizeof(prog_text), "%u (%.*s)", prog->program,
+                 (int)(dot - proc->name), proc->name);
+        snprintf(proc_text, sizeof(proc_text), "%d (%s)", proc->opnum,
+                 dot + 1);
+        prog_name[0].name = prog_text;
+        prog_name[0].mask = UINT32_MAX;
+        prog_name[0].value = prog->program;
+        proc_name[0].name = proc_text;
+        proc_name[0].mask = UINT32_MAX;
+        proc_name[0].value = (uint32_t)proc->opnum;
+        oncrpc_prog_names.bitfields = prog_name;
+        oncrpc_proc_names.bitfields = proc_name;
+}
+
+/*
  * One call: the request YAML to XDR after the call header, and the reply
  * XDR, after its header, printed. Returns 9 for a bad request, 10 if the
  * call fails.
@@ -414,6 +444,7 @@ static int call(struct dcerpc_context *dce, int fd,
                 goto out;
         }
 
+        set_header_names(prog, proc);
         msg.xid = xid;
         msg.type = ONCRPC_CALL;
         msg.cbody.rpcvers = RPC_VERSION;
