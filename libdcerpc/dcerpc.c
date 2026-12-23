@@ -8364,7 +8364,13 @@ xdr_string_coder(char *name, struct dcerpc_context *ctx,
                                  name ? name : "", len);
                 return -1;
         }
-        s = dcerpc_alloc_array(pdu, iov, len, 1);
+        if (iov->offset > iov->max_offset ||
+            len > iov->max_offset - iov->offset) {
+                dcerpc_set_error(ctx, "XDR string %s of %u bytes is longer "
+                                 "than the message", name ? name : "", len);
+                return -1;
+        }
+        s = dcerpc_alloc_data(pdu, (size_t)len + 1);
         if (s == NULL) {
                 return -1;
         }
