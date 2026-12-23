@@ -37,6 +37,10 @@ Supported:
     a uint32_t flag word; YAML/JSON show "NAME | NAME | rest". A member
     with [mask(m)] is a multi-bit field that matches when
     (value & m) == v, e.g. the 2-bit share type in STYPE_*.
+  - [names(x)] uint32_t field: a number that only the application has names
+    for, such as a program number. YAML/JSON show the names in
+    <iface>_x_names, a struct dcerpc_uint32_pretty_printer whose bitfields
+    the application can set; it has none to start with.
   - const <type> NAME = value;  (a #define)
   - C names of enum, bitmap and const members get the upper-case interface
     prefix (SRVSVC_STYPE_IPC); YAML/JSON use the IDL name (STYPE_IPC).
@@ -1846,6 +1850,11 @@ def gen_prototypes(env: TypeEnv) -> str:
     lines: List[str] = []
     has_iface = env.iface.has_interface
 
+    for f in names_fields(env):
+        lines.append(f"/* The names of {f.name} in YAML and JSON, set by the application */")
+        lines.append(f"extern struct dcerpc_uint32_pretty_printer {names_pp(env, f)};")
+        lines.append("")
+
     if has_iface:
         # interface
         uuid = attr_arg(env.iface.attrs, "uuid") or "00000000-0000-0000-0000-000000000000"
@@ -2147,6 +2156,34 @@ def struct_align(env: "TypeEnv", tname: str) -> Tuple[int, int]:
     return max_align(*[field_align(env, f) for f in t.fields])
 
 
+def names_fields(env: TypeEnv) -> List[Field]:
+    """The [names(x)] fields, one for each x."""
+    out: Dict[str, Field] = {}
+    for t in env.iface.types:
+        for f in t.fields:
+            if not attr_has(f.attrs, "names"):
+                continue
+            if BUILTINS.get(f.type_name) != "uint32_t" or f.stars or \
+                    attr_arg(f.attrs, "names") is None:
+                raise SystemExit(f"error: {t.name}.{f.name}: names(x) is for a uint32_t")
+            out.setdefault(attr_arg(f.attrs, "names"), f)
+    return list(out.values())
+
+
+def names_pp(env: TypeEnv, f: Field) -> str:
+    """The pretty printer of a [names(x)] field, which the application sets."""
+    return f"{env.prefix}_{attr_arg(f.attrs, 'names')}_names"
+
+
+def gen_names_pps(env: TypeEnv) -> List[str]:
+    return [f"struct dcerpc_uint32_pretty_printer {names_pp(env, f)} = {{\n"
+            '        .fmt = "%u",\n'
+            "        .bitfields = (const struct dcerpc_uint32_pretty_printer_bitfield []) {\n"
+            "                { NULL, 0, 0 },\n"
+            "        },\n"
+            "};\n" for f in names_fields(env)]
+
+
 def gen_field_coder_stmts(
     env: TypeEnv,
     f: Field,
@@ -2313,6 +2350,14 @@ def gen_field_coder_stmts(
         return lines
 
     # builtin scalar
+    if attr_has(f.attrs, "names"):
+        lines.append(
+            f'{indent}if (dcerpc_uint32_coder_pp("{disp}", dce, pdu, iov, &{var}->{f.name},\n'
+            f"{indent}                           &{names_pp(env, f)})) {{\n"
+            f"{indent}        return -1;\n"
+            f"{indent}}}"
+        )
+        return lines
     if tname in BUILTINS and stars == 0:
         coder = builtin_coder(tname)
         if coder:
@@ -2700,6 +2745,7 @@ def gen_type_coders(env: TypeEnv) -> str:
         lines.append("}")
         lines.append("")
 
+    lines.extend(gen_names_pps(env))
     for t in env.iface.types:
         if t.kind == "enum":
             lines.append(gen_enum_coder(env, t))
