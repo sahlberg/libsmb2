@@ -20,7 +20,8 @@ dcerpc_union_coder, dcerpc_carray_coder, dcerpc_utf16z_coder, …).
 Supported:
   - interface attributes: uuid, version, endpoint, pointer_default,
     helpstring / annotation (registration text for dcerpcd serviced),
-    program(n) (the ONC RPC program number, <iface>_PROGRAM)
+    program(n) (the ONC RPC program number, <iface>_PROGRAM, and
+    <iface>_program, which is 0 if there is none)
     endpoint("ncacn_np:[\\pipe\\x]", "ncacn_ip_tcp:") may list several;
     ncacn_ip_tcp without a port is a dynamic one, and so is ncacn_onc_xdr,
     our own name for ONC RPC with XDR over TCP (see program)
@@ -1844,6 +1845,8 @@ def gen_prototypes(env: TypeEnv) -> str:
         lines.append("")
         lines.append("/* The endpoints in the IDL, terminated by NULL */")
         lines.append(f"extern const char *const {env.prefix}_endpoints[];")
+        lines.append("/* The ONC RPC program number, 0 if it has none */")
+        lines.append(f"extern const uint32_t {env.prefix}_program;")
         lines.append("")
         # wire pipe base from the endpoint attribute (e.g. "srvsvc")
         endpoint = attr_unquoted(env.iface.attrs, "endpoint")
@@ -3330,6 +3333,9 @@ def gen_interface_uuid(env: TypeEnv) -> str:
     lines.append("        NULL")
     lines.append("};")
     lines.append("")
+    program = attr_int(env.iface.attrs, "program") or 0
+    lines.append(f"const uint32_t {env.prefix}_program = {program};")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -3405,7 +3411,7 @@ def exported_symbols(env: TypeEnv, c_src: str) -> List[str]:
     static = set(re.findall(r"^static [^\n]*\n([A-Za-z_][A-Za-z0-9_]*)\(",
                             c_src, flags=re.M))
     syms = (funcs - static) | set(
-        re.findall(r"^(?:p_syntax_id_t |struct dcerpc_procedure |const char \*const )"
+        re.findall(r"^(?:p_syntax_id_t |struct dcerpc_procedure |const char \*const |const uint32_t )"
                    r"([A-Za-z_][A-Za-z0-9_]*)", c_src, flags=re.M))
     return sorted(syms, key=lambda x: x.lower())
 

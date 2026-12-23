@@ -164,6 +164,7 @@ dssetup_GetPrimaryDomainInformation_rep_coder
 dssetup_GetPrimaryDomainInformation_req_coder
 dssetup_interface
 dssetup_procs
+dssetup_program
 epm_endpoints
 epm_entry_t_coder
 epm_entry_t_struct_coder
@@ -176,6 +177,7 @@ epm_LookupHandleFree_req_coder
 epm_Map_rep_coder
 epm_Map_req_coder
 epm_procs
+epm_program
 epm_rpc_if_id_coder
 epm_rpc_if_id_struct_coder
 epm_VERS_OPTION_coder
@@ -267,6 +269,7 @@ lsa_POLICY_LSA_SERVER_ROLE_INFO_struct_coder
 lsa_POLICY_MODIFICATION_INFO_coder
 lsa_POLICY_MODIFICATION_INFO_struct_coder
 lsa_procs
+lsa_program
 lsa_QueryInformationPolicy2_rep_coder
 lsa_QueryInformationPolicy2_req_coder
 lsa_QueryInformationPolicy_rep_coder
@@ -344,6 +347,7 @@ netlogon_NL_TRUST_PASSWORD_struct_coder
 netlogon_OLD_LARGE_INTEGER_coder
 netlogon_OLD_LARGE_INTEGER_struct_coder
 netlogon_procs
+netlogon_program
 netlogon_ServerAuthenticate3_rep_coder
 netlogon_ServerAuthenticate3_req_coder
 netlogon_ServerPasswordSet2_rep_coder
@@ -407,6 +411,7 @@ samr_OpenGroup_req_coder
 samr_OpenUser_rep_coder
 samr_OpenUser_req_coder
 samr_procs
+samr_program
 samr_QueryInformationUser_rep_coder
 samr_QueryInformationUser_req_coder
 samr_QuerySecurityObject_rep_coder
@@ -553,6 +558,7 @@ srvsvc_NetrShareSetInfo_rep_coder
 srvsvc_NetrShareSetInfo_req_coder
 srvsvc_PLATFORM_ID_coder
 srvsvc_procs
+srvsvc_program
 srvsvc_SERVER_INFO_100_coder
 srvsvc_SERVER_INFO_100_struct_coder
 srvsvc_SERVER_INFO_101_coder
@@ -673,6 +679,7 @@ winreg_OpenLocalMachine_req_coder
 winreg_OpenUsers_rep_coder
 winreg_OpenUsers_req_coder
 winreg_procs
+winreg_program
 winreg_REG_DISPOSITION_coder
 winreg_REG_OPTIONS_coder
 winreg_REG_VALUE_TYPE_coder
@@ -695,6 +702,7 @@ wkssvc_NetrWorkstationStatisticsGet_rep_coder
 wkssvc_NetrWorkstationStatisticsGet_req_coder
 wkssvc_PLATFORM_ID_coder
 wkssvc_procs
+wkssvc_program
 wkssvc_STAT_WORKSTATION_0_coder
 wkssvc_STAT_WORKSTATION_0_struct_coder
 wkssvc_STAT_WORKSTATION_LEVEL_coder
