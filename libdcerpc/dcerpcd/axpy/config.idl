@@ -6,9 +6,15 @@ typedef enum {
     BASE_OCT = 3
 } int_bases;
 
+typedef enum {
+    no = 0,
+    yes = 1
+} yes_no;
+
 typedef struct {
 	uint32_t a;
 	enum int_bases base;
 	[string] uint16_t *prefix;
+	enum yes_no allow_nobody;
 } CONFIG;
 

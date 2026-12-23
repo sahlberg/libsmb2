@@ -32,6 +32,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 #include "axpy_server.h"
 #include "config_coder.h"
+#include "serviced.h"
 
 /* Default path when axpy_init(NULL) / AXPY_CONFIG is unset. */
 #define AXPY_DEFAULT_CONFIG "config"
@@ -121,7 +122,7 @@ struct dcerpc_stub axpy_stubs[] = {
  * Returns 0 on success, -1 on error (axpy_config left NULL).
  */
 int
-axpy_init(const char *path)
+axpy_init(const char *path, struct service_options *opts)
 {
         struct config_CONFIG *cfg;
         const char *env;
@@ -153,6 +154,7 @@ axpy_init(const char *path)
                 axpy_config = NULL;
         }
         axpy_config = cfg;
+        opts->allow_nobody = cfg->allow_nobody == CONFIG_yes;
 
         printf("axpy: loaded config from %s (a=%u base=%d prefix=\"%s\")\n",
                path,

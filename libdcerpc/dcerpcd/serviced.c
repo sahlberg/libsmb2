@@ -23,13 +23,16 @@
  * the traffic. All such interfaces of a service share the one port: the one
  * in the IDL, or any free port if it has none ("ncacn_ip_tcp:").
  *
- * With -DSERVICE_INIT=<fn>, int fn(const char *config) is called before
- * registering, with the -c argument or NULL; if it fails the service does
+ * With -DSERVICE_INIT=<fn>, int fn(const char *config, struct
+ * service_options *opts) is called before registering, with the -c argument
+ * or NULL, and can set options (serviced.h); if it fails the service does
  * not start.
  *
  * When the service runs as root, a client's DCE/RPC runs under its euid
- * (seteuid around each write; guest runs as nobody). There is no
- * authentication over TCP, so those clients are all guests.
+ * (seteuid around each write; guest runs as nobody).
+ * A TCP client that authenticates with Kerberos is the local user of the
+ * same name, one that does not is nobody if the service allows that (see
+ * serviced.h).
  * Non-root services skip switching and run stubs as themselves.
  */
 /*
@@ -76,6 +79,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #include <dcerpc/server.h>
 
 #include "dcerpcd_proto.h"
+#include "serviced.h"
 
 #ifdef SERVICE_INTERFACES
 #ifndef SERVICE_PIPE_NAME
@@ -127,8 +131,10 @@ static const struct service_interface service_interfaces[] = {
 };
 
 #ifdef SERVICE_INIT
-int SERVICE_INIT(const char *config);
+int SERVICE_INIT(const char *config, struct service_options *opts);
 #endif
+
+static struct service_options options;
 
 /* Must match DCERPCD_DEFAULT_SVC_SOCK in dcerpcd.h */
 #define DCERPCD_DEFAULT_SVC_SOCK "/var/run/dcerpcd/dcerpcd.sock"
@@ -150,6 +156,12 @@ struct service_conn {
         struct service_conn *next;
         int fd;
         struct dcerpc_server_pipe *rpc;
+        enum {
+                CONN_NEW,               /* uid is not known yet */
+                CONN_ALLOWED,
+                CONN_DENIED
+        } access;
+        int32_t uid;
         /* being sent: out[out_pos..out_len) */
         size_t out_pos;
         size_t out_len;
@@ -531,21 +543,16 @@ pipe_send_output(int fd, struct service_pipe *p)
 
 /*
  * Run the DCE/RPC a client wrote, whose stubs are called before
- * dcerpc_server_pipe_write() returns, as the client. Returns 0, 1 if the
- * client can not be served, or -1 if the service can not go on.
+ * dcerpc_server_pipe_write() returns, and go back to being saved_euid.
+ * Returns 0, 1 if the client can not be served, or -1 if the service can
+ * not go on.
  */
 static int
-rpc_write(struct dcerpc_server_pipe *rpc, int32_t uid, const uint8_t *data,
-          size_t len)
+rpc_write(struct dcerpc_server_pipe *rpc, uid_t saved_euid,
+          const uint8_t *data, size_t len)
 {
-        uid_t saved_euid;
         int rc;
 
-        if (enter_request_uid(uid, &saved_euid) != 0) {
-                fprintf(stderr, SERVICE_NAME ": seteuid(%d) failed: %s\n",
-                        (int)uid, strerror(errno));
-                return 1;
-        }
         rc = dcerpc_server_pipe_write(rpc, data, len);
         if (leave_request_uid(saved_euid) != 0) {
                 fprintf(stderr, SERVICE_NAME ": CRITICAL: failed to restore "
@@ -561,17 +568,24 @@ rpc_write(struct dcerpc_server_pipe *rpc, int32_t uid, const uint8_t *data,
         return 0;
 }
 
-/* The client wrote to the pipe */
+/* The client wrote to the pipe: serve it as that client */
 static int
 pipe_write(int fd, uint32_t id, const uint8_t *data, uint32_t len)
 {
         struct service_pipe **pp = pipe_find(id);
+        uid_t saved_euid;
         int rc;
 
         if (pp == NULL) {
                 return 0; /* we closed it meanwhile */
         }
-        rc = rpc_write((*pp)->rpc, (*pp)->uid, data, len);
+        if (enter_request_uid((*pp)->uid, &saved_euid) != 0) {
+                fprintf(stderr, SERVICE_NAME ": seteuid(%d) failed: %s\n",
+                        (int)(*pp)->uid, strerror(errno));
+                pipe_destroy(pp);
+                return send_msg(fd, DCERPCD_MSG_CLOSE, id, NULL, 0);
+        }
+        rc = rpc_write((*pp)->rpc, saved_euid, data, len);
         if (rc < 0) {
                 return -1;
         }
@@ -697,6 +711,69 @@ tcp_listen(int port)
         return 0;
 }
 
+/*
+ * Who a TCP client is: the local user its Kerberos principal is, or nobody
+ * without one. Returns -1 if it is not to be served.
+ */
+static int
+conn_map_user(struct service_conn *c)
+{
+        const char *principal = dcerpc_server_pipe_get_principal(c->rpc);
+        const char *user = dcerpc_server_pipe_get_local_user(c->rpc);
+        struct passwd *pw;
+
+        if (principal == NULL) {
+                if (!options.allow_nobody) {
+                        fprintf(stderr, SERVICE_NAME ": tcp fd=%d: denied, "
+                                "it did not authenticate\n", c->fd);
+                        return -1;
+                }
+                c->uid = DCERPCD_UID_GUEST;
+                printf(SERVICE_NAME ": tcp fd=%d is nobody\n", c->fd);
+                return 0;
+        }
+        pw = user ? getpwnam(user) : NULL;
+        if (pw == NULL) {
+                fprintf(stderr, SERVICE_NAME ": tcp fd=%d: denied, %s is not "
+                        "a local user\n", c->fd, principal);
+                return -1;
+        }
+        if (pw->pw_uid == 0) {
+                fprintf(stderr, SERVICE_NAME ": tcp fd=%d: denied, %s would "
+                        "be root\n", c->fd, principal);
+                return -1;
+        }
+        c->uid = (int32_t)pw->pw_uid;
+        printf(SERVICE_NAME ": tcp fd=%d is %s uid=%d (%s)\n", c->fd,
+               pw->pw_name, (int)c->uid, principal);
+        return 0;
+}
+
+/*
+ * Before each call of a TCP client: become that client, if it is to be
+ * served. rpc_write() goes back.
+ */
+static uint32_t
+conn_authorize(struct dcerpc_server_pipe *rpc, void *private_data)
+{
+        struct service_conn *c = dcerpc_server_pipe_get_private(rpc);
+        uid_t saved_euid;
+
+        (void)private_data;
+        if (c->access == CONN_NEW) {
+                c->access = conn_map_user(c) ? CONN_DENIED : CONN_ALLOWED;
+        }
+        if (c->access == CONN_DENIED) {
+                return DCERPC_FAULT_ACCESS_DENIED;
+        }
+        if (enter_request_uid(c->uid, &saved_euid) != 0) {
+                fprintf(stderr, SERVICE_NAME ": seteuid(%d) failed: %s\n",
+                        (int)c->uid, strerror(errno));
+                return DCERPC_FAULT_ACCESS_DENIED;
+        }
+        return 0;
+}
+
 static void
 conn_destroy(struct service_conn **cp)
 {
@@ -730,7 +807,7 @@ conn_accept(void)
                 return;
         }
         c->fd = fd;
-        c->rpc = dcerpc_server_pipe_create(tcp_srv, NULL);
+        c->rpc = dcerpc_server_pipe_create(tcp_srv, c);
         if (c->rpc == NULL || fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
                 if (c->rpc) {
                         dcerpc_server_pipe_destroy(c->rpc);
@@ -798,7 +875,7 @@ conn_service(struct service_conn *c)
                 if (n <= 0) {
                         return 1;
                 }
-                rc = rpc_write(c->rpc, DCERPCD_UID_GUEST, buf, (size_t)n);
+                rc = rpc_write(c->rpc, geteuid(), buf, (size_t)n);
                 if (rc) {
                         return rc;
                 }
@@ -906,6 +983,14 @@ create_endpoint(void)
         return 0;
 }
 
+static void
+tcp_log(void *private_data, int level, const char *msg)
+{
+        (void)private_data;
+        (void)level;
+        fprintf(stderr, "%s\n", msg);
+}
+
 /* The TCP endpoint, if any interface has one */
 static int
 create_tcp_endpoint(void)
@@ -948,6 +1033,13 @@ create_tcp_endpoint(void)
                 return -1;
         }
         dcerpc_server_set_tcp_port(tcp_srv, tcp_port);
+        dcerpc_server_set_authorize(tcp_srv, conn_authorize, NULL);
+        dcerpc_server_set_log(tcp_srv, DCERPC_SERVER_LOG_ERROR, tcp_log,
+                              NULL);
+        if (dcerpc_server_set_kerberos(tcp_srv) != 0) {
+                fprintf(stderr, SERVICE_NAME ": no Kerberos: TCP clients "
+                        "can not authenticate\n");
+        }
         printf(SERVICE_NAME ": listening on TCP port %u\n", tcp_port);
         return 0;
 }
@@ -983,7 +1075,7 @@ main(int argc, char *argv[])
 
 #ifdef SERVICE_INIT
         /* the service cannot work if this fails: do not start */
-        if (SERVICE_INIT(config) != 0) {
+        if (SERVICE_INIT(config, &options) != 0) {
                 fprintf(stderr, SERVICE_NAME ": " SERVICE_STR(SERVICE_INIT)
                         " failed, not starting\n");
                 return 1;

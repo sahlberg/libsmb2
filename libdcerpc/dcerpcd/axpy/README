@@ -45,10 +45,16 @@ typedef enum {
     BASE_OCT = 3
 } int_bases;
 
+typedef enum {
+    no = 0,
+    yes = 1
+} yes_no;
+
 typedef struct {
 	uint32_t a;
 	enum int_bases base;
 	[string] uint16_t *prefix;
+	enum yes_no allow_nobody;
 } CONFIG;
 ---
 
@@ -69,7 +75,11 @@ CONFIG:
   a: 2
   base: 2
   prefix: The result is: 
+  allow_nobody: no
 ---
+
+allow_nobody is for the service wrapper, see below: whether clients that
+connect over TCP and do not authenticate are served, as the user nobody.
 
 axpy.idl
 --------
@@ -81,7 +91,7 @@ definition with just a single operation : compute
   uuid(d5d385d6-90b4-421b-89fb-5a08ca755dee),
   version(1.0),
   helpstring("A * X plus Y"),
-  endpoint("ncacn_np:[\\pipe\\axpy]"),
+  endpoint("ncacn_np:[\\pipe\\axpy]", "ncacn_ip_tcp:"),
   pointer_default(unique)
 ]
 interface axpy
@@ -138,7 +148,7 @@ To do this we add the following to the file :
      * Returns 0 on success, -1 on error (axpy_config left NULL).
      */
     int
-    axpy_init(const char *path)
+    axpy_init(const char *path, struct service_options *opts)
     {
             struct config_CONFIG *cfg;
             const char *env;
@@ -170,6 +180,7 @@ To do this we add the following to the file :
                     axpy_config = NULL;
             }
             axpy_config = cfg;
+            opts->allow_nobody = cfg->allow_nobody == CONFIG_yes;
     
             printf("axpy: loaded config from %s (a=%u base=%d prefix=\"%s\")\n",
                    path,
@@ -283,6 +294,11 @@ the pipe's bytes.
 A pipe can serve more than one interface. With another IDL, say mul.idl, compiled
 the same way, `-DSERVICE=calc -DSERVICE_INTERFACES='X(axpy) X(mul)'` serves both
 on \pipe\calc.
+
+As the IDL has a ncacn_ip_tcp endpoint, the service also listens on a TCP
+port of its own, for DCE/RPC without SMB2, and has dcerpcd add the port to
+the endpoint mapper. Clients authenticate there with Kerberos; whether others
+are served is what axpy_init() sets opts->allow_nobody to.
 
 It also needs `-DSERVICE_INIT=axpy_init`: that gives the service a `-c config`
 argument and calls `axpy_init()` with it before registering. Without -c,

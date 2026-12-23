@@ -138,8 +138,13 @@ or the one given as in "ncacn_ip_tcp:[1234]", and tells dcerpcd, which adds
 the port to the endpoint mapper. Leave it out for a service that is only to
 be reached through its pipe.
 
-There is no authentication over TCP yet: anyone who can connect to the port
-can call the service, also when dcerpcd does not allow guests.
+The service and not dcerpcd authenticates these clients, with Kerberos, at
+the integrity or the privacy level. It needs a key for that in the default
+keytab, or the one in $KRB5_KTNAME. A client is the local user of the same
+name, see Authentication above; root is refused. A client that does not
+authenticate is "nobody", if the service allows that, else its calls fail
+with access denied. The service's init function decides, see serviced.h; the
+default is no. axpy has the setting allow_nobody in its config for it.
 
 
 Access control
@@ -148,7 +153,8 @@ If you want access control based on the user that sent the request
 you have to run the service as root. In that case the service will
 switch to the uid that the authenticated user mapped to locally
 while it handles what that user wrote to the pipe, stubs included.
-Guest and anonymous clients, and all clients over TCP, run as "nobody".
+Guest and anonymous clients run as "nobody", as do clients over TCP that do
+not authenticate.
 
 
 services
