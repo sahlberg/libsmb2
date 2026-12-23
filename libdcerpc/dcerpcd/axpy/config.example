@@ -1,0 +1,5 @@
+CONFIG:
+  a: 2
+  base: BASE_DEC
+  prefix: The result is: 
+  allow_nobody: yes
