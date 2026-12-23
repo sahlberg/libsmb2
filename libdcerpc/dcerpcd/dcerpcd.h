@@ -218,7 +218,8 @@ int dcerpcd_auth_session_established(struct smb2_server *srvr,
                                      struct smb2_context *smb2);
 
 /*
- * Endpoint mapper registry (epm.c): ncacn_np and ncacn_ip_tcp endpoints.
+ * Endpoint mapper registry (epm.c): ncacn_np, ncacn_ip_tcp and
+ * ncacn_onc_xdr endpoints.
  *
  * Maintains the list of registered endpoints and implements ept_* operations
  * against it. Full SMB named-pipe I/O for \pipe\epmapper is layered on later.
@@ -250,6 +251,12 @@ int dcerpcd_epm_register_tcp(const dcerpc_uuid_t *iface,
                              uint16_t vers_major, uint16_t vers_minor,
                              uint16_t port, const char *annotation,
                              int owner_fd);
+
+/* The same for a port where it serves the interface as an ONC RPC program */
+int dcerpcd_epm_register_onc(const dcerpc_uuid_t *iface,
+                             uint16_t vers_major, uint16_t vers_minor,
+                             uint32_t program, uint16_t port,
+                             const char *annotation, int owner_fd);
 
 /* Drop all EPM entries registered with the given owner_fd. */
 void dcerpcd_epm_unregister_by_owner(int owner_fd);

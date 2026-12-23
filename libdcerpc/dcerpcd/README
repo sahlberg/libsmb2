@@ -155,6 +155,11 @@ through /var/run/rpcbind.sock and does not need root. These clients do not
 authenticate, so they are "nobody" and are only served if the service allows
 that.
 
+The port is also in the endpoint mapper of dcerpcd, where epm-enum shows it as
+ncacn_onc_xdr. DCE/RPC has no such transport: the protocol number in the
+tower (0x80) and the UUID for XDR as a transfer syntax are our own, and other
+clients do not know them.
+
 
 Access control
 --------------

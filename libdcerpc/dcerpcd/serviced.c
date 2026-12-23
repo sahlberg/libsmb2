@@ -401,6 +401,14 @@ send_registration(int fd)
                                                 "      tcp_port: %u\n",
                                                 tcp_port);
                 }
+                if (endpoint_port(si, "ncacn_onc_xdr:") >= 0 &&
+                    len < sizeof(yaml)) {
+                        len += (size_t)snprintf(yaml + len,
+                                                sizeof(yaml) - len,
+                                                "      onc_program: %u\n"
+                                                "      onc_port: %u\n",
+                                                *si->program, onc_port);
+                }
         }
         if (len >= sizeof(yaml)) {
                 fprintf(stderr, SERVICE_NAME ": registration too large\n");

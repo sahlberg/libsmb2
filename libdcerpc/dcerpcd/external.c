@@ -23,9 +23,12 @@
  *       - uuid: 3919286a-b10c-11d0-9ba8-00c04fd92ef5
  *         version: 0.0
  *         tcp_port: 49152       # optional
+ *         onc_program: 800001   # optional, with onc_port
+ *         onc_port: 49153
  * tcp_port says that the service also serves the interface as DCE/RPC over
  * TCP (ncacn_ip_tcp), on a port it listens on itself. dcerpcd adds it to
- * the endpoint mapper and does not see its traffic.
+ * the endpoint mapper and does not see its traffic. onc_program and onc_port
+ * say the same for ONC RPC with XDR (ncacn_onc_xdr).
  * Reply (ASCII, not length-prefixed):
  *   OK\n
  *   or
@@ -93,6 +96,8 @@ struct reg_interface {
         uint16_t vers_major;
         uint16_t vers_minor;
         uint16_t tcp_port;      /* 0 if it is not served over TCP */
+        uint32_t onc_program;
+        uint16_t onc_port;      /* 0 if it is not served over ONC RPC */
         char *uuid_str;
         char *version_str;
 };
@@ -201,6 +206,24 @@ parse_version(const char *s, uint16_t *maj, uint16_t *min)
         return 0;
 }
 
+/* A decimal number from 1 to max */
+static int
+parse_number(const char *s, uint32_t max, uint32_t *out)
+{
+        unsigned long long v;
+        char *end;
+
+        if (*s < '0' || *s > '9') {
+                return -1;
+        }
+        v = strtoull(s, &end, 10);
+        if (*end != '\0' || v == 0 || v > max) {
+                return -1;
+        }
+        *out = (uint32_t)v;
+        return 0;
+}
+
 /*
  * Minimal YAML subset parser for the Service registration document.
  * Indentation-based; only the keys we care about.
@@ -213,6 +236,7 @@ parse_reg_yaml(char *body, struct reg_msg *out, char *err, size_t errlen)
         int in_service = 0;
         int in_interfaces = 0;
         int cur_if = -1;
+        uint32_t num;
         int i;
 
         memset(out, 0, sizeof(*out));
@@ -286,16 +310,27 @@ parse_reg_yaml(char *body, struct reg_msg *out, char *err, size_t errlen)
                                 free(out->ifs[cur_if].version_str);
                                 out->ifs[cur_if].version_str = xstrdup(val);
                         } else if (!strcmp(key, "tcp_port")) {
-                                char *end;
-                                unsigned long port = strtoul(val, &end, 10);
-
-                                if (*end != '\0' || port == 0 ||
-                                    port > 65535) {
+                                if (parse_number(val, 65535, &num)) {
                                         snprintf(err, errlen, "interface %d: "
                                                  "invalid tcp_port", cur_if);
                                         return -1;
                                 }
-                                out->ifs[cur_if].tcp_port = (uint16_t)port;
+                                out->ifs[cur_if].tcp_port = (uint16_t)num;
+                        } else if (!strcmp(key, "onc_port")) {
+                                if (parse_number(val, 65535, &num)) {
+                                        snprintf(err, errlen, "interface %d: "
+                                                 "invalid onc_port", cur_if);
+                                        return -1;
+                                }
+                                out->ifs[cur_if].onc_port = (uint16_t)num;
+                        } else if (!strcmp(key, "onc_program")) {
+                                if (parse_number(val, UINT32_MAX, &num)) {
+                                        snprintf(err, errlen, "interface %d: "
+                                                 "invalid onc_program",
+                                                 cur_if);
+                                        return -1;
+                                }
+                                out->ifs[cur_if].onc_program = num;
                         }
                         continue;
                 }
@@ -326,6 +361,11 @@ parse_reg_yaml(char *body, struct reg_msg *out, char *err, size_t errlen)
                                   &ri->vers_minor)) {
                         snprintf(err, errlen, "interface %d: missing/invalid "
                                  "version", i);
+                        return -1;
+                }
+                if ((ri->onc_port != 0) != (ri->onc_program != 0)) {
+                        snprintf(err, errlen, "interface %d: onc_port and "
+                                 "onc_program go together", i);
                         return -1;
                 }
         }
@@ -613,6 +653,14 @@ apply_registration(struct ext_client *c, struct reg_msg *msg, char *err,
                                               msg->ifs[i].vers_major,
                                               msg->ifs[i].vers_minor,
                                               msg->ifs[i].tcp_port,
+                                              msg->annotation,
+                                              c->fd) != 0) ||
+                    (msg->ifs[i].onc_port &&
+                     dcerpcd_epm_register_onc(&msg->ifs[i].uuid,
+                                              msg->ifs[i].vers_major,
+                                              msg->ifs[i].vers_minor,
+                                              msg->ifs[i].onc_program,
+                                              msg->ifs[i].onc_port,
                                               msg->annotation,
                                               c->fd) != 0)) {
                         dcerpcd_service_remove_by_fd(c->fd);

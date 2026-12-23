@@ -46,6 +46,21 @@ static const dcerpc_uuid_t ndr_transfer_uuid = {
         {0x9f, 0xe8, 0x08, 0x00, 0x2b, 0x10, 0x48, 0x60}
 };
 
+/*
+ * libdcerpc's own UUID for XDR as a transfer syntax:
+ * 1023ad46-cb80-49b6-8ffc-114901fa1f10 v1.0
+ */
+static const dcerpc_uuid_t xdr_transfer_uuid = {
+        0x1023ad46, 0xcb80, 0x49b6,
+        {0x8f, 0xfc, 0x11, 0x49, 0x01, 0xfa, 0x1f, 0x10}
+};
+
+enum ep_transport {
+        EP_NCACN_NP,
+        EP_NCACN_IP_TCP,
+        EP_NCACN_ONC_XDR
+};
+
 struct dcerpcd_ep {
         struct dcerpcd_ep *next;
         dcerpc_uuid_t object;
@@ -53,7 +68,9 @@ struct dcerpcd_ep {
         uint16_t vers_major;
         uint16_t vers_minor;
         char *annotation;
-        uint16_t tcp_port;      /* ncacn_ip_tcp, or 0 for ncacn_np */
+        enum ep_transport transport;
+        uint16_t port;          /* ncacn_ip_tcp and ncacn_onc_xdr */
+        uint32_t program;       /* ncacn_onc_xdr */
         char *pipe;             /* pipe name, e.g. "epmapper" or "\\pipe\\srvsvc" */
         char *host;             /* NetBIOS / host for tower floor (may be "") */
         int owner_fd;           /* >=0: external service UDS fd; -1: builtin */
@@ -255,13 +272,16 @@ build_np_tower(struct dcerpc_pdu *pdu,
  *   floors: iface UUID, NDR UUID, NCACN, TCP port, IP address
  * The address is 0.0.0.0, as Windows sends it over a named pipe: a client
  * connects to the host it asked.
+ *
+ * That of a ncacn_onc_xdr endpoint has XDR instead of NDR, and ONC RPC with
+ * the program number instead of NCACN.
  */
 static int
-build_tcp_tower(struct dcerpc_pdu *pdu,
-                const dcerpc_uuid_t *iface, uint16_t maj, uint16_t min,
-                uint16_t port, struct epm_twr_t *out)
+build_port_tower(struct dcerpc_pdu *pdu, const struct dcerpcd_ep *ep,
+                 struct epm_twr_t *out)
 {
-        size_t total = 2 + 25 + 25 + 7 + 7 + 9;
+        int onc = ep->transport == EP_NCACN_ONC_XDR;
+        size_t total = 2 + 25 + 25 + (onc ? 9 : 7) + 7 + 9;
         uint8_t *buf;
         size_t o;
 
@@ -272,13 +292,26 @@ build_tcp_tower(struct dcerpc_pdu *pdu,
         memset(buf, 0, total);
         put_le16(buf, 5);
         o = 2;
-        o += write_floor_uuid(buf + o, iface, maj, min);
-        o += write_floor_uuid(buf + o, &ndr_transfer_uuid, 2, 0);
-        o += write_floor_proto(buf + o, EPM_PROTOCOL_NCACN, 0);
+        o += write_floor_uuid(buf + o, &ep->iface, ep->vers_major,
+                              ep->vers_minor);
+        if (onc) {
+                o += write_floor_uuid(buf + o, &xdr_transfer_uuid, 1, 0);
+                put_le16(buf + o, 1);
+                buf[o + 2] = EPM_PROTOCOL_ONC_RPC;
+                put_le16(buf + o + 3, 4);
+                buf[o + 5] = (uint8_t)(ep->program >> 24);
+                buf[o + 6] = (uint8_t)(ep->program >> 16);
+                buf[o + 7] = (uint8_t)(ep->program >> 8);
+                buf[o + 8] = (uint8_t)ep->program;
+                o += 9;
+        } else {
+                o += write_floor_uuid(buf + o, &ndr_transfer_uuid, 2, 0);
+                o += write_floor_proto(buf + o, EPM_PROTOCOL_NCACN, 0);
+        }
         o += write_floor_proto(buf + o, EPM_PROTOCOL_TCP, 0);
         /* the port is big-endian */
-        buf[o - 2] = (uint8_t)(port >> 8);
-        buf[o - 1] = (uint8_t)port;
+        buf[o - 2] = (uint8_t)(ep->port >> 8);
+        buf[o - 1] = (uint8_t)ep->port;
         put_le16(buf + o, 1);
         buf[o + 2] = EPM_PROTOCOL_IP;
         put_le16(buf + o + 3, 4);
@@ -296,9 +329,8 @@ new_tower(struct dcerpc_pdu *pdu, const struct dcerpcd_ep *ep)
         if (twr == NULL) {
                 return NULL;
         }
-        if (ep->tcp_port) {
-                if (build_tcp_tower(pdu, &ep->iface, ep->vers_major,
-                                    ep->vers_minor, ep->tcp_port, twr)) {
+        if (ep->transport != EP_NCACN_NP) {
+                if (build_port_tower(pdu, ep, twr)) {
                         return NULL;
                 }
                 return twr;
@@ -426,9 +458,10 @@ register_np_locked(const dcerpc_uuid_t *iface,
 
 /* Must be called with epm_lock held. */
 static int
-register_tcp_locked(const dcerpc_uuid_t *iface,
-                    uint16_t vers_major, uint16_t vers_minor,
-                    uint16_t port, const char *annotation, int owner_fd)
+register_port_locked(enum ep_transport transport, const dcerpc_uuid_t *iface,
+                     uint16_t vers_major, uint16_t vers_minor,
+                     uint32_t program, uint16_t port, const char *annotation,
+                     int owner_fd)
 {
         struct dcerpcd_ep *ep;
 
@@ -443,7 +476,9 @@ register_tcp_locked(const dcerpc_uuid_t *iface,
         ep->iface = *iface;
         ep->vers_major = vers_major;
         ep->vers_minor = vers_minor;
-        ep->tcp_port = port;
+        ep->transport = transport;
+        ep->port = port;
+        ep->program = program;
         ep->owner_fd = owner_fd;
         ep->annotation = strdup(annotation ? annotation : "");
         if (ep->annotation == NULL) {
@@ -455,9 +490,9 @@ register_tcp_locked(const dcerpc_uuid_t *iface,
         ep_list = ep;
         ep_count++;
 
-        printf("epm: register tcp port=%u iface=%08x-%04x-%04x v%u.%u "
+        printf("epm: register %s port=%u iface=%08x-%04x-%04x v%u.%u "
                "owner_fd=%d (%s)\n",
-               port,
+               transport == EP_NCACN_ONC_XDR ? "onc rpc" : "tcp", port,
                iface->v1, iface->v2, iface->v3,
                (unsigned)vers_major, (unsigned)vers_minor,
                owner_fd,
@@ -535,13 +570,12 @@ ep_matches_lookup(const struct dcerpcd_ep *ep, const struct epm_Lookup_req *req)
         }
 }
 
-/* tcp: the client asked for a ncacn_ip_tcp endpoint, and not for a pipe */
 static int
 ep_matches_map(const struct dcerpcd_ep *ep, const struct epm_Map_req *req,
                const dcerpc_uuid_t *iface, uint16_t maj, uint16_t min,
-               int tcp)
+               enum ep_transport transport)
 {
-        if ((ep->tcp_port != 0) != tcp) {
+        if (ep->transport != transport) {
                 return 0;
         }
         if (!uuid_equal(&ep->iface, iface)) {
@@ -662,8 +696,24 @@ dcerpcd_epm_register_tcp(const dcerpc_uuid_t *iface,
         int rc;
 
         pthread_mutex_lock(&epm_lock);
-        rc = register_tcp_locked(iface, vers_major, vers_minor, port,
-                                 annotation, owner_fd);
+        rc = register_port_locked(EP_NCACN_IP_TCP, iface, vers_major,
+                                  vers_minor, 0, port, annotation, owner_fd);
+        pthread_mutex_unlock(&epm_lock);
+        return rc;
+}
+
+int
+dcerpcd_epm_register_onc(const dcerpc_uuid_t *iface,
+                         uint16_t vers_major, uint16_t vers_minor,
+                         uint32_t program, uint16_t port,
+                         const char *annotation, int owner_fd)
+{
+        int rc;
+
+        pthread_mutex_lock(&epm_lock);
+        rc = register_port_locked(EP_NCACN_ONC_XDR, iface, vers_major,
+                                  vers_minor, program, port, annotation,
+                                  owner_fd);
         pthread_mutex_unlock(&epm_lock);
         return rc;
 }
@@ -685,10 +735,11 @@ dcerpcd_epm_unregister_by_owner(int owner_fd)
                 ep = *pp;
                 if (ep->owner_fd == owner_fd) {
                         *pp = ep->next;
-                        if (ep->tcp_port) {
-                                printf("epm: unregister tcp port=%u "
-                                       "owner_fd=%d\n", ep->tcp_port,
-                                       owner_fd);
+                        if (ep->transport != EP_NCACN_NP) {
+                                printf("epm: unregister %s port=%u "
+                                       "owner_fd=%d\n",
+                                       ep->transport == EP_NCACN_ONC_XDR ?
+                                       "onc rpc" : "tcp", ep->port, owner_fd);
                         } else {
                                 printf("epm: unregister np pipe=%s "
                                        "owner_fd=%d\n",
@@ -827,7 +878,7 @@ dcerpcd_epm_Map(struct dcerpc_pdu *pdu, const struct epm_Map_req *req,
 {
         dcerpc_uuid_t iface;
         uint16_t maj = 0, min = 0;
-        int tcp;
+        enum ep_transport transport = EP_NCACN_NP;
         struct dcerpcd_ep *ep;
         uint32_t start;
         uint32_t max_towers;
@@ -850,14 +901,19 @@ dcerpcd_epm_Map(struct dcerpc_pdu *pdu, const struct epm_Map_req *req,
                 return 0;
         }
 
-        tcp = dcerpc_epm_tower_get_ncacn_ip_tcp(req->MapTower, NULL,
-                                                NULL) == 0;
+        if (dcerpc_epm_tower_get_ncacn_ip_tcp(req->MapTower, NULL,
+                                              NULL) == 0) {
+                transport = EP_NCACN_IP_TCP;
+        } else if (dcerpc_epm_tower_get_ncacn_onc_xdr(req->MapTower, NULL,
+                                                      NULL, NULL) == 0) {
+                transport = EP_NCACN_ONC_XDR;
+        }
         start = handle_get_index(&req->EntryHandle);
 
         pthread_mutex_lock(&epm_lock);
 
         for (ep = ep_list; ep; ep = ep->next) {
-                if (!ep_matches_map(ep, req, &iface, maj, min, tcp)) {
+                if (!ep_matches_map(ep, req, &iface, maj, min, transport)) {
                         continue;
                 }
                 nmatch++;
@@ -884,7 +940,7 @@ dcerpcd_epm_Map(struct dcerpc_pdu *pdu, const struct epm_Map_req *req,
 
         nmatch = 0;
         for (ep = ep_list; ep && filled < max_towers; ep = ep->next) {
-                if (!ep_matches_map(ep, req, &iface, maj, min, tcp)) {
+                if (!ep_matches_map(ep, req, &iface, maj, min, transport)) {
                         continue;
                 }
                 if (nmatch < start) {
@@ -905,7 +961,8 @@ dcerpcd_epm_Map(struct dcerpc_pdu *pdu, const struct epm_Map_req *req,
                 uint32_t total = 0;
 
                 for (ep = ep_list; ep; ep = ep->next) {
-                        if (!ep_matches_map(ep, req, &iface, maj, min, tcp)) {
+                        if (!ep_matches_map(ep, req, &iface, maj, min,
+                                            transport)) {
                                 continue;
                         }
                         total++;
