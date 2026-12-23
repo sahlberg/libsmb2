@@ -104,6 +104,7 @@ struct dcerpc_server {
         struct dcerpc_context *dce;     /* for the coders */
         int npipes;
         uint16_t max_xmit;              /* 0, or the largest we send */
+        uint16_t tcp_port;              /* 0 for a named pipe */
         dcerpc_server_log_fn log_fn;
         void *log_private;
         int log_level;
@@ -418,6 +419,12 @@ dcerpc_server_set_max_xmit_frag(struct dcerpc_server *srv, uint16_t max)
         }
         srv->max_xmit = max;
         return 0;
+}
+
+void
+dcerpc_server_set_tcp_port(struct dcerpc_server *srv, uint16_t port)
+{
+        srv->tcp_port = port;
 }
 
 const char *
@@ -916,8 +923,13 @@ process_bind(struct dcerpc_server_pipe *pipe, const uint8_t *pdu, size_t len,
                 sec_addr[0] = '\0';
                 sec_len = 0;
         } else {
-                snprintf(sec_addr, sizeof(sec_addr), "\\PIPE\\%s",
-                         pipe->srv->pipe_name);
+                if (pipe->srv->tcp_port) {
+                        snprintf(sec_addr, sizeof(sec_addr), "%u",
+                                 pipe->srv->tcp_port);
+                } else {
+                        snprintf(sec_addr, sizeof(sec_addr), "\\PIPE\\%s",
+                                 pipe->srv->pipe_name);
+                }
                 sec_len = strlen(sec_addr) + 1;
         }
         /* header, frag sizes, assoc, sec_addr, pad, n_results, results */

@@ -385,6 +385,15 @@ test_bind(void)
         check_results(out, len, 5, result, reason, ts);
         CHECK(!dcerpc_server_pipe_has_output(pipe));
 
+        printf("BIND: sec_addr of a TCP endpoint is its port\n");
+        dcerpc_server_set_tcp_port(srv, 49152);
+        CHECK(dcerpc_server_pipe_write(pipe, b.data, b.len) == 0);
+        len = read_pdu(pipe, out, sizeof(out));
+        CHECK(le16(out + 24) == 6);
+        CHECK(memcmp(out + 26, "49152", 6) == 0);
+        check_results(out, len, 5, result, reason, ts);
+        dcerpc_server_set_tcp_port(srv, 0);
+
         printf("BIND, big-endian client: same results, reply little-endian\n");
         b.le = 0;
         build_bind(&b, 11, 1024, ctx, 5);

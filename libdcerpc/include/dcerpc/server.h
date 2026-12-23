@@ -99,6 +99,12 @@ void dcerpc_server_destroy(struct dcerpc_server *srv);
  * RESPONSE with any stub.
  */
 int dcerpc_server_set_max_xmit_frag(struct dcerpc_server *srv, uint16_t max);
+/*
+ * The endpoint is this TCP port and not a named pipe: BIND_ACK names the
+ * port. The caller has the sockets, and a dcerpc_server_pipe for each
+ * connection. The pipe name is then only used in log messages.
+ */
+void dcerpc_server_set_tcp_port(struct dcerpc_server *srv, uint16_t port);
 
 /* How much a log message matters */
 #define DCERPC_SERVER_LOG_ERROR  0  /* bad input, or the server failed */
