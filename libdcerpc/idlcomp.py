@@ -127,6 +127,13 @@ Emits:
   --server-header is given). --update-syms FILE rewrites the <iface>_*
   lines of a libtool -export-symbols list from the generated coder.
 
+  --wireshark FILE writes a dissector for the interface as an ONC RPC
+  program (see program), i.e. for its XDR form, and nothing else. FILE is
+  epan/dissectors/packet-xdr-<name>.c in a Wireshark tree, where it also has
+  to be added to CMakeLists.txt. The interfaces in the file are the versions
+  of the program. Blobs have no XDR form, so the dissector stops at them;
+  SIDs, towers and context handles are an error.
+
 Usage:
   python3 idlcomp.py axpy.idl -o axpy_coder.c
   (also writes axpy_coder.h and axpy_server.h next to the .c)
@@ -140,6 +147,9 @@ Usage:
       --server-header srvsvc/srvsvc_server.h \\
       --update-syms ../libdcerpc/libdcerpc.syms
   (libdcerpc's srvsvc, plus dcerpcd's server header)
+
+  python3 idlcomp.py srvsvc/srvsvc.idl \\
+      --wireshark ~/wireshark/epan/dissectors/packet-xdr-srvsvc.c
 
   python3 idlcomp.py config.idl -o config_coder.c
   (data-only typedefs → type coders; --stubs is an error)
@@ -3615,6 +3625,762 @@ def gen_stubs_bodies(env: TypeEnv) -> List[str]:
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Wireshark dissector
+# ---------------------------------------------------------------------------
+
+WS_FTYPES = {
+    "uint32": ("FT_UINT32", "BASE_DEC"),
+    "int32": ("FT_INT32", "BASE_DEC"),
+    "uint64": ("FT_UINT64", "BASE_DEC"),
+    "hex32": ("FT_UINT32", "BASE_HEX"),
+    "string": ("FT_UINT_STRING", "BASE_NONE"),
+    "opaque": ("FT_UINT_BYTES", "BASE_NONE"),
+    "bytes": ("FT_BYTES", "BASE_NONE"),
+    "guid": ("FT_GUID", "BASE_NONE"),
+    "bool": ("FT_BOOLEAN", "BASE_NONE"),
+    "struct": ("FT_NONE", "BASE_NONE"),
+}
+
+# Status type -> its Wireshark names
+WS_STATUS = {
+    "WERROR": "WERR_errors_ext",
+    "NTSTATUS": "NT_errors_ext",
+}
+
+# Helpers of the generated file, in order; only the ones it uses are emitted
+WS_HELPERS = {
+    "xdr_stop": """\
+/*
+ * The rest of the message can not be dissected, as XDR does not tell where
+ * an item ends.
+ */
+static WS_NORETURN void
+xdr_stop(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, unsigned offset,
+	expert_field *ei)
+{
+	proto_tree_add_expert(tree, pinfo, ei, tvb, offset, -1);
+	THROW(ReportedBoundsError);
+}
+""",
+    "xdr_optional": """\
+/* Optional-data: a boolean, and if it is true the item hfindex after it */
+static unsigned
+xdr_optional(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, int hfindex,
+	unsigned offset, bool *present)
+{
+	uint32_t value = tvb_get_ntohl(tvb, offset);
+	proto_item *item;
+
+	*present = value != 0;
+	item = proto_tree_add_boolean_format(tree, hf_@P@_present, tvb, offset,
+		4, value, "%s: %s", proto_registrar_get_name(hfindex),
+		*present ? "Present" : "Not present");
+	if (value > 1) {
+		expert_add_info(pinfo, item, &ei_@P@_bool);
+	}
+	return offset + 4;
+}
+""",
+    "xdr_string": """\
+/* A string, which is always UTF-8. It is also appended to parent. */
+static unsigned
+xdr_string(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, int hfindex,
+	unsigned offset, proto_item *parent)
+{
+	uint32_t len = tvb_get_ntohl(tvb, offset);
+	char *str;
+
+	tvb_ensure_bytes_exist64(tvb, offset + 4, len);
+	proto_tree_add_item_ret_display_string(tree, hfindex, tvb, offset, 4,
+		ENC_UTF_8 | ENC_BIG_ENDIAN, pinfo->pool, &str);
+	proto_item_append_text(parent, ": %s", str);
+	return offset + 4 + WS_ROUNDUP_4(len);
+}
+""",
+    "xdr_opaque": """\
+/* Variable-length opaque data */
+static unsigned
+xdr_opaque(tvbuff_t *tvb, proto_tree *tree, int hfindex, unsigned offset)
+{
+	uint32_t len = tvb_get_ntohl(tvb, offset);
+
+	tvb_ensure_bytes_exist64(tvb, offset + 4, len);
+	proto_tree_add_item(tree, hfindex, tvb, offset, 4, ENC_BIG_ENDIAN);
+	return offset + 4 + WS_ROUNDUP_4(len);
+}
+""",
+    "xdr_opaque_fixed": """\
+/* Fixed-length opaque data */
+static unsigned
+xdr_opaque_fixed(tvbuff_t *tvb, proto_tree *tree, int hfindex, unsigned offset,
+	uint32_t len)
+{
+	tvb_ensure_bytes_exist64(tvb, offset, len);
+	proto_tree_add_item(tree, hfindex, tvb, offset, len, ENC_NA);
+	return offset + WS_ROUNDUP_4(len);
+}
+""",
+    "xdr_status": """\
+/* The status of the operation, also in the Info column if it is an error */
+static unsigned
+xdr_status(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree, int hfindex,
+	unsigned offset, value_string_ext *names)
+{
+	uint32_t status;
+
+	proto_tree_add_item_ret_uint(tree, hfindex, tvb, offset, 4,
+		ENC_BIG_ENDIAN, &status);
+	if (status != 0) {
+		col_append_fstr(pinfo->cinfo, COL_INFO, ", Error: %s",
+			val_to_str_ext(pinfo->pool, status, names, "0x%08x"));
+	}
+	return offset + 4;
+}
+""",
+    "xdr_save_arg": """\
+/* Arguments of a call that are needed to dissect its reply */
+typedef struct {
+	bool seen[@N@];
+	uint32_t value[@N@];
+} xdr_args;
+
+static void
+xdr_save_arg(packet_info *pinfo, void *data, unsigned idx, uint32_t value)
+{
+	rpc_call_info_value *call = (rpc_call_info_value *)data;
+	xdr_args *args;
+
+	if (call == NULL || PINFO_FD_VISITED(pinfo)) {
+		return;
+	}
+	if (call->private_data == NULL) {
+		call->private_data = wmem_new0(wmem_file_scope(), xdr_args);
+	}
+	args = (xdr_args *)call->private_data;
+	args->seen[idx] = true;
+	args->value[idx] = value;
+}
+
+static uint32_t
+xdr_saved_arg(tvbuff_t *tvb, packet_info *pinfo, proto_tree *tree,
+	unsigned offset, void *data, unsigned idx)
+{
+	const rpc_call_info_value *call = (const rpc_call_info_value *)data;
+	const xdr_args *args = call ? (const xdr_args *)call->private_data : NULL;
+
+	if (args == NULL || !args->seen[idx]) {
+		xdr_stop(tvb, pinfo, tree, offset, &ei_@P@_no_call);
+	}
+	return args->value[idx];
+}
+""",
+}
+
+WS_EXPERTS = {
+    "bool": ("PI_PROTOCOL", "PI_WARN", "The XDR boolean is neither 0 nor 1"),
+    "arm": ("PI_UNDECODED", "PI_WARN", "The union has no arm for this value"),
+    "no_call": ("PI_UNDECODED", "PI_WARN",
+                "The reply depends on an argument of the call, which was not seen"),
+    "no_xdr": ("PI_UNDECODED", "PI_WARN", "The type of this item has no XDR encoding"),
+}
+
+
+def snake_case(name: str) -> str:
+    """PreferedMaximumLength -> prefered_maximum_length, NetrRemoteTOD -> netr_remote_tod"""
+    name = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
+    name = re.sub(r"([A-Z])([A-Z][a-z])", r"\1_\2", name)
+    return name.lower()
+
+
+class WiresharkGen:
+    """
+    A Wireshark dissector for the XDR form (see dcerpc.c) of the interfaces
+    of an IDL, which are the versions of one ONC RPC program.
+    """
+
+    def __init__(self, envs: List[TypeEnv], stem: str):
+        self.envs = envs
+        # The filters of the fields are <name>.<IDL field name>, so that they
+        # can match the interface over DCE/RPC too. The protocol can not
+        # share the name with its DCE/RPC dissector.
+        self.root = re.sub(r"[^a-z0-9]", "_", stem.lower())
+        self.proto = "xdr_" + self.root
+        self.programs = {attr_int(e.iface.attrs, "program") for e in envs}
+        if len(self.programs) != 1 or None in self.programs:
+            raise SystemExit("error: --wireshark needs an interface with program(), "
+                             "and the same one for all interfaces in the file")
+        # variable -> (label, filter, ftype, base, strings, mask)
+        self.hfs: Dict[str, Tuple[str, str, str, str, str, str]] = {}
+        self.filters: Dict[str, str] = {}  # filter -> ftype
+        self.etts: List[str] = []
+        self.helpers: set = set()
+        self.experts: set = set()
+        self.body: List[str] = []
+        self.max_args = 0
+
+    # -- registrations ------------------------------------------------------
+
+    def hf(self, label: str, kind: str, strings: str = "NULL",
+           path: str = "", mask: int = 0, name: str = "") -> str:
+        """
+        The variable of a field. Fields with the same name share a filter,
+        and if their type is the same too the variable.
+        """
+        ftype, base = WS_FTYPES[kind]
+        if ftype == "FT_BOOLEAN" and mask:
+            base = "32"
+        if strings.startswith("&"):
+            base += "|BASE_EXT_STRING"
+        abbrev = f"{self.root}.{path}{name or label}"
+        # a filter can not have values of different types
+        if self.filters.setdefault(abbrev, ftype) != ftype:
+            abbrev += "_" + kind
+            self.filters.setdefault(abbrev, ftype)
+        entry = (label, abbrev, ftype, base, strings, f"0x{mask:08x}" if mask else "0x0")
+        var = "hf_xdr_" + abbrev.replace(".", "_")
+        n = 1
+        unique = var
+        while self.hfs.setdefault(unique, entry) != entry:
+            n += 1
+            unique = f"{var}_{n}"
+        return unique
+
+    def ett(self, env: TypeEnv, tname: str) -> str:
+        # versions of a program can have types with the same name
+        version = f"{env.prefix}_" if len(self.envs) > 1 else ""
+        var = f"ett_{self.proto}_{version}{tname}"
+        if var not in self.etts:
+            self.etts.append(var)
+        return var
+
+    def use(self, helper: str) -> str:
+        self.helpers.add(helper)
+        if helper == "xdr_optional":
+            self.experts.add("bool")
+        if helper == "xdr_save_arg":
+            self.use("xdr_stop")
+            self.experts.add("no_call")
+        return helper
+
+    def stop(self, expert: str) -> str:
+        self.use("xdr_stop")
+        self.experts.add(expert)
+        return f"xdr_stop(tvb, pinfo, tree, offset, &ei_{self.proto}_{expert});"
+
+    # -- names --------------------------------------------------------------
+
+    @staticmethod
+    def resolve(env: TypeEnv, tname: str, stars: int) -> Tuple[str, int]:
+        """resolve_pointee(), also for a pointer to a pointer (LPFOO *)."""
+        if tname in env.ptr_to_base:
+            return env.ptr_to_base[tname], stars + 1
+        return env.resolve_pointee(tname, stars)
+
+    @staticmethod
+    def fn(env: TypeEnv, name: str) -> str:
+        return f"dissect_{env.prefix}_{name}"
+
+    @staticmethod
+    def vals(env: TypeEnv, name: str) -> str:
+        return f"{env.prefix}_{name}_vals"
+
+    # -- items --------------------------------------------------------------
+
+    def field_hf(self, env: TypeEnv, name: str, tname: str, is_string: bool) -> str:
+        """The field that shows an item of type tname."""
+        if is_string:
+            return self.hf(name, "string")
+        if tname in env.types:
+            td = env.types[tname]
+            if td.kind in ("struct", "union"):
+                return self.hf(name, "struct")
+            if attr_has(td.attrs, "bitmap"):
+                return self.hf(name, "hex32")
+            return self.hf(name, "uint32", f"VALS({self.vals(env, tname)})")
+        if tname == "uuid_t":
+            return self.hf(name, "guid")
+        if tname in WS_STATUS:
+            return self.hf(name, "hex32", f"&{WS_STATUS[tname]}")
+        ctype = BUILTINS.get(tname, "")
+        return self.hf(name, {"int32_t": "int32", "uint64_t": "uint64"}.get(ctype, "uint32"))
+
+    def value(self, env: TypeEnv, hf: str, tname: str, is_string: bool,
+              keep: Optional[str], parent: str = "NULL") -> List[str]:
+        """An item in place. keep is a variable that gets the value."""
+        if is_string:
+            return [f"offset = {self.use('xdr_string')}(tvb, pinfo, tree, {hf}, offset, {parent});"]
+        td = env.types.get(tname)
+        if td is not None and td.kind == "struct":
+            return [f"offset = {self.fn(env, tname)}(tvb, pinfo, tree, {hf}, offset);"]
+        if td is not None and attr_has(td.attrs, "bitmap") and keep is None:
+            return [f"proto_tree_add_bitmask(tree, tvb, offset, {hf},",
+                    f"\t{self.ett(env, tname)}, {env.prefix}_{tname}_bits, ENC_BIG_ENDIAN);",
+                    "offset += 4;"]
+        if td is None and tname == "uuid_t":
+            return [f"proto_tree_add_item(tree, {hf}, tvb, offset, 16, ENC_BIG_ENDIAN);",
+                    "offset += 16;"]
+        if (td is None or td.kind != "enum") and tname not in BUILTINS:
+            raise SystemExit(f"error: --wireshark: type {tname} is not supported")
+        if keep is not None:
+            return [f"proto_tree_add_item_ret_uint(tree, {hf}, tvb, offset, 4,",
+                    f"\tENC_BIG_ENDIAN, &{keep});",
+                    "offset += 4;"]
+        if BUILTINS.get(tname) == "uint64_t":
+            return [f"offset = dissect_rpc_uint64(tvb, tree, {hf}, offset);"]
+        return [f"offset = dissect_rpc_uint32(tvb, tree, {hf}, offset);"]
+
+    def optional(self, hf: str, body: List[str]) -> List[str]:
+        return ([f"offset = {self.use('xdr_optional')}(tvb, pinfo, tree, {hf}, offset, &present);",
+                 "if (present) {"] + ["\t" + l for l in body] + ["}"])
+
+    def item(self, env: TypeEnv, f, unique: bool, ref, keep: Optional[str],
+             parent: str = "NULL") -> List[str]:
+        """
+        A structure field, union arm or parameter. unique says if the
+        pointer to it is on the wire. ref(name) is the C expression for the
+        value of a field that [size_is], [length_is] or [switch_is] names.
+        """
+        tname, stars = self.resolve(env, f.type_name, f.stars)
+        size_is = attr_arg(f.attrs, "size_is")
+        length_is = attr_arg(f.attrs, "length_is")
+        switch_is = attr_arg(f.attrs, "switch_is")
+        is_string = (env.is_string_type(f.type_name, f.stars, f.attrs) or
+                     tname in env.string_aliases or
+                     tname in ("RPC_UNICODE_STRING", "RPC_UNICODE_STRINGz",
+                               "RRP_UNICODE_STRING"))
+
+        if getattr(f, "array_len", None) is not None:
+            hf = self.hf(f.name, "bytes")
+            return [f"offset = {self.use('xdr_opaque_fixed')}(tvb, tree, {hf}, offset, {f.array_len});"]
+
+        if size_is is not None and tname in ("uint8", "uint8_t") and stars == 1:
+            if length_is is not None or isinstance(f, Param):
+                hf = self.hf(f.name, "opaque")
+                body = [f"offset = {self.use('xdr_opaque')}(tvb, tree, {hf}, offset);"]
+            else:
+                hf = self.hf(f.name, "bytes")
+                body = [f"offset = {self.use('xdr_opaque_fixed')}(tvb, tree, {hf}, offset, {ref(size_is)});"]
+        elif size_is is not None:
+            hf = self.field_hf(env, f.name, tname, is_string)
+            elem = self.value(env, hf, tname, is_string, None)
+            if stars >= 2 and not is_string:
+                elem = self.optional(hf, elem)
+            body = [f"for (uint32_t i = 0; i < {ref(length_is or size_is)}; i++) {{"]
+            body += ["\t" + l for l in elem] + ["}"]
+        elif tname in env.types and env.types[tname].kind == "union":
+            if switch_is is None:
+                raise SystemExit(f"error: --wireshark: union {f.name} has no switch_is")
+            hf = self.hf(f.name, "struct") if unique else ""
+            body = [f"offset = {self.fn(env, tname)}(tvb, pinfo, tree, offset, {ref(switch_is)});"]
+        else:
+            hf = self.field_hf(env, f.name, tname, is_string)
+            body = self.value(env, hf, tname, is_string, keep, parent)
+        return self.optional(hf, body) if unique else body
+
+    def field_is_unique(self, env: TypeEnv, f: Field) -> bool:
+        """If the pointer in a structure or union is on the wire."""
+        if attr_has(f.attrs, "ref"):
+            return False
+        if env.is_string_type(f.type_name, f.stars, f.attrs):
+            return True
+        return self.resolve(env, f.type_name, f.stars)[1] > 0
+
+    def param_is_unique(self, env: TypeEnv, p: Param) -> bool:
+        """As field_is_unique(), with the rules of gen_param_coder()."""
+        if param_double_ptr(env, p) or param_double_ptr_union(env, p):
+            return True
+        if nullable_param(env, p) is not None:
+            return True
+        tname, stars = self.resolve(env, p.type_name, p.stars)
+        if attr_arg(p.attrs, "size_is") is not None:
+            return (attr_arg(p.attrs, "length_is") is not None and
+                    byte_array_param(env, p) and ptr_type_for_param(p) != "PTR_REF")
+        if env.extern(tname) is not None:
+            return attr_has(p.attrs, "unique") or stars >= 2
+        if tname in env.types and env.types[tname].kind == "union":
+            return attr_has(p.attrs, "unique")
+        return ptr_type_for_param(p) != "PTR_REF"
+
+    @staticmethod
+    def referenced(items) -> List[str]:
+        """The names in size_is, length_is and switch_is of items."""
+        out: List[str] = []
+        for f in items:
+            for a in ("size_is", "length_is", "switch_is"):
+                name = attr_arg(f.attrs, a)
+                if name and re.fullmatch(r"[A-Za-z_]\w*", name) and name not in out:
+                    out.append(name)
+        return out
+
+    # -- types --------------------------------------------------------------
+
+    def gen_enum(self, env: TypeEnv, t: TypeDef) -> List[str]:
+        if not attr_has(t.attrs, "bitmap"):
+            return ([f"static const value_string {self.vals(env, t.name)}[] = {{"] +
+                    [f'\t{{ {m.value}, "{m.name}" }},' for m in t.enum_members] +
+                    ["\t{ 0, NULL }", "};", ""])
+
+        # single bits are booleans, the members that share a mask are the
+        # values of a field
+        lines: List[str] = []
+        fields: List[str] = []
+        path = t.name + "."
+        masks: Dict[int, List[EnumMember]] = {}
+        for m in t.enum_members:
+            mask = m.mask if m.mask is not None else m.value
+            if mask:
+                masks.setdefault(mask, []).append(m)
+        for mask, members in sorted(masks.items(), reverse=True):
+            if bin(mask).count("1") == 1 and len(members) == 1:
+                fields.append(self.hf(members[0].name, "bool", path=path, mask=mask))
+                continue
+            shift = (mask & -mask).bit_length() - 1
+            label = members[0].name
+            for m in members[1:]:
+                while not m.name.startswith(label):
+                    label = label[:-1]
+            label = label.rstrip("_") or f"mask_{mask:x}"
+            vals = f"{env.prefix}_{t.name}_{label}_vals"
+            lines.append(f"static const value_string {vals}[] = {{")
+            lines += [f'\t{{ {m.value >> shift}, "{m.name}" }},' for m in members]
+            lines += ["\t{ 0, NULL }", "};", ""]
+            fields.append(self.hf(label, "uint32", f"VALS({vals})", path=path, mask=mask))
+        lines.append(f"static int * const {env.prefix}_{t.name}_bits[] = {{")
+        lines += [f"\t&{x}," for x in fields] + ["\tNULL", "};", ""]
+        return lines
+
+    def next_field(self, env: TypeEnv, t: TypeDef) -> Optional[Field]:
+        """The last field if it is a pointer to the next one of a list."""
+        f = t.fields[-1] if t.fields else None
+        if (f is not None and nullable_ptr_field(env, f) == t.name and
+                not attr_has(f.attrs, "ref")):
+            return f
+        return None
+
+    def children(self, env: TypeEnv, t: TypeDef) -> List[str]:
+        nxt = self.next_field(env, t) if t.kind == "struct" else None
+        names = [self.resolve(env, f.type_name, f.stars)[0]
+                 for f in t.fields if f is not nxt]
+        return [n for n in names if n in env.types and
+                env.types[n].kind in ("struct", "union")]
+
+    def is_recursive(self, env: TypeEnv, t: TypeDef) -> bool:
+        seen: List[str] = []
+        todo = self.children(env, t)
+        while todo:
+            n = todo.pop()
+            if n == t.name:
+                return True
+            if n not in seen:
+                seen.append(n)
+                todo += self.children(env, env.types[n])
+        return False
+
+    def struct_sig(self, env: TypeEnv, t: TypeDef) -> str:
+        if t.kind == "union":
+            return (f"{self.fn(env, t.name)}(tvbuff_t *tvb, packet_info *pinfo,\n"
+                    f"\tproto_tree *tree, unsigned offset, uint32_t level)")
+        return (f"{self.fn(env, t.name)}(tvbuff_t *tvb, packet_info *pinfo,\n"
+                f"\tproto_tree *parent, int hfindex, unsigned offset)")
+
+    def gen_struct(self, env: TypeEnv, t: TypeDef) -> List[str]:
+        nxt = self.next_field(env, t)
+        fields = [f for f in t.fields if f is not nxt]
+        names = [f.name for f in t.fields]
+        kept = self.referenced(fields)
+        blob_lens = blob_len_fields(t)
+        local = {n: snake_case(n) for n in kept}
+
+        def ref(name: str) -> str:
+            if name not in names:
+                return name     # a number
+            if names.index(name) > names.index(cur.name):
+                raise SystemExit(f"error: --wireshark: {t.name}.{cur.name} is "
+                                 f"sized by the {name} after it")
+            return local[name]
+
+        body: List[str] = []
+        named = False
+        for cur in fields:
+            if cur.name in blob_lens:
+                body.append(self.stop("no_xdr"))
+                break
+            is_string = env.is_string_type(cur.type_name, cur.stars, cur.attrs)
+            parent = "item" if is_string and not named and \
+                attr_arg(cur.attrs, "size_is") is None else "NULL"
+            named = named or parent == "item"
+            body += self.item(env, cur, self.field_is_unique(env, cur), ref,
+                              local.get(cur.name), parent)
+
+        decls = ["proto_item *item;", "proto_tree *tree;"]
+        if nxt is not None or any("&present" in l for l in body):
+            decls.append("bool present;")
+        decls += [f"uint32_t {local[f.name]} = 0;" for f in fields
+                  if f.name in local and any(local[f.name] in l for l in body)]
+        ends = not body or not body[-1].startswith("xdr_stop(")
+        code = [f"item = proto_tree_add_item(parent, hfindex, tvb, offset, -1, ENC_NA);",
+                f"tree = proto_item_add_subtree(item, {self.ett(env, t.name)});"]
+        code += body
+        if ends:
+            code.append("proto_item_set_end(item, tvb, offset);")
+        if nxt is not None:
+            code.append(f"offset = {self.use('xdr_optional')}(tvb, pinfo, parent, hfindex, offset, &present);")
+            code = ["/* a list, each entry is followed by the next one */", "do {"] + \
+                ["\t" + l for l in code] + ["} while (present);"]
+        if self.is_recursive(env, t):
+            code = ["increment_dissection_depth(pinfo);"] + code + \
+                ["decrement_dissection_depth(pinfo);"]
+        if ends:
+            code.append("return offset;")
+        if not any("pinfo" in l for l in code):
+            decls.append("")
+            decls.append("(void)pinfo;")
+        return (["static unsigned", self.struct_sig(env, t), "{"] +
+                ["\t" + l if l else l for l in decls] + [""] +
+                ["\t" + l for l in code] + ["}", ""])
+
+    def gen_union(self, env: TypeEnv, t: TypeDef) -> List[str]:
+        body: List[str] = []
+        for f in t.fields:
+            label = attr_arg(f.attrs, "case")
+            if label is None:
+                continue
+            value, comment = label, ""
+            for e in env.iface.types:
+                for m in e.enum_members:
+                    if m.name == label:
+                        value, comment = str(m.value), f" /* {label} */"
+            body.append(f"case {value}:{comment}")
+            if not is_empty_arm(f):
+                body += ["\t" + l for l in
+                         self.item(env, f, self.field_is_unique(env, f), None, None)]
+            body.append("\tbreak;")
+        body += ["default:", "\t" + self.stop("arm")]
+        decls = ["\tbool present;", ""] if any("&present" in l for l in body) else []
+        return (["static unsigned", self.struct_sig(env, t), "{"] + decls +
+                ["\tswitch (level) {"] + ["\t" + l for l in body] +
+                ["\t}", "\treturn offset;", "}", ""])
+
+    # -- procedures ---------------------------------------------------------
+
+    def gen_proc(self, env: TypeEnv, fn: Function, reply: bool) -> Tuple[str, List[str]]:
+        """The name of the dissector for a call or reply, and its code."""
+        side = 1 if reply else 0
+        params = [p for p in fn.params if param_directions(p)[side]]
+        others = {p.name: p for p in fn.params}
+        status = reply and fn.ret_type in STATUS_TYPES
+        if not params and not status:
+            return "dissect_rpc_void", []
+
+        kept = self.referenced(params)
+        # what the reply needs from the call
+        saved = [n for n in self.referenced([p for p in fn.params if param_directions(p)[1]])
+                 if n in others and not param_directions(others[n])[1]]
+        self.max_args = max(self.max_args, len(saved))
+        local = {n: snake_case(n) for n in kept if n in others}
+        if not reply:
+            local.update({n: snake_case(n) for n in saved})
+
+        body: List[str] = []
+        done: List[str] = []
+
+        def ref(name: str) -> str:
+            if name not in others:
+                return name
+            if name not in done:
+                raise SystemExit(f"error: --wireshark: {fn.name}: {name} is "
+                                 "not known when it is needed")
+            return local[name]
+
+        if reply:
+            for n in saved:
+                self.use("xdr_save_arg")
+                body.append(f"{local[n]} = xdr_saved_arg(tvb, pinfo, tree, offset, data, {saved.index(n)});")
+                done.append(n)
+        for p in params:
+            body += self.item(env, p, self.param_is_unique(env, p), ref, local.get(p.name))
+            done.append(p.name)
+            if not reply and p.name in saved:
+                body.append(f"{self.use('xdr_save_arg')}(pinfo, data, {saved.index(p.name)}, {local[p.name]});")
+        if status:
+            hf = self.field_hf(env, "Status", fn.ret_type, False)
+            if fn.ret_type in WS_STATUS:
+                body.append(f"offset = {self.use('xdr_status')}(tvb, pinfo, tree, {hf}, offset, &{WS_STATUS[fn.ret_type]});")
+            else:
+                body.append(f"offset = dissect_rpc_uint32(tvb, tree, {hf}, offset);")
+
+        decls = ["unsigned offset = 0;"]
+        if any("&present" in l for l in body):
+            decls.append("bool present;")
+        decls += [f"uint32_t {v} = 0;" for v in local.values()]
+        name = f"{self.fn(env, fn.name)}_{'reply' if reply else 'call'}"
+        text = "\n".join(body)
+        pinfo_u = "" if "pinfo" in text else " _U_"
+        data_u = "" if ", data" in text else " _U_"
+        return name, (["static int",
+                       f"{name}(tvbuff_t *tvb, packet_info *pinfo{pinfo_u},",
+                       f"\tproto_tree *tree, void *data{data_u})", "{"] +
+                      ["\t" + l for l in decls] + [""] + ["\t" + l for l in body] +
+                      ["\treturn offset;", "}", ""])
+
+    def gen_interface(self, env: TypeEnv) -> str:
+        """The interface's code. Returns its rpc_prog_vers_info entry."""
+        ver = int((attr_arg(env.iface.attrs, "version") or "1.0").split(".")[0])
+        out = self.body
+
+        # only the types that a procedure uses
+        used: List[str] = []
+        todo = [self.resolve(env, p.type_name, p.stars)[0]
+                for fn in env.iface.functions for p in fn.params]
+        while todo:
+            n = todo.pop()
+            if n in used or n not in env.types:
+                continue
+            used.append(n)
+            todo += [self.resolve(env, f.type_name, f.stars)[0]
+                     for f in env.types[n].fields]
+        types = [t for t in env.iface.types if t.name in used]
+
+        for t in types:
+            if t.kind == "enum":
+                out += self.gen_enum(env, t)
+        for t in types:
+            if t.kind in ("struct", "union") and self.is_recursive(env, t):
+                out += ["static unsigned " + self.struct_sig(env, t) + ";", ""]
+        for t in types:
+            if t.kind == "struct":
+                out += self.gen_struct(env, t)
+            elif t.kind == "union":
+                out += self.gen_union(env, t)
+
+        procs: List[Tuple[int, str, str, str]] = []
+        for i, fn in enumerate(env.iface.functions):
+            handlers = []
+            for reply in (False, True):
+                name, code = self.gen_proc(env, fn, reply)
+                out += code
+                handlers.append(name)
+            procs.append((fn_opnum(fn, i), fn.name, handlers[0], handlers[1]))
+        if not any(p[0] == 0 for p in procs):
+            procs.append((0, "NULL", "dissect_rpc_void", "dissect_rpc_void"))
+        procs.sort()
+
+        out += [f"static const value_string {env.prefix}_proc_vals[] = {{"]
+        out += [f'\t{{ {op}, "{name}" }},' for op, name, _, _ in procs]
+        out += ["\t{ 0, NULL }", "};", ""]
+        out += ["/* proc number, \"proc name\", dissect_request, dissect_reply */",
+                f"static const vsff {env.prefix}_proc[] = {{"]
+        for op, name, call, rep in procs:
+            out += [f'\t{{ {op}, "{name}",', f"\t  {call}, {rep} }},"]
+        out += ["\t{ 0, NULL, NULL, NULL }", "};", ""]
+        hf = self.hf(f"V{ver} Procedure", "uint32", f"VALS({env.prefix}_proc_vals)",
+                     name=f"procedure_v{ver}")
+        return f"\t{{ {ver}, {env.prefix}_proc, &{hf} }},"
+
+    # -- the file -----------------------------------------------------------
+
+    def generate(self, idl_name: str, license: str) -> str:
+        P = self.proto
+        self.hf("Present", "bool", name="present")
+        info = [self.gen_interface(e) for e in self.envs]
+        if "xdr_optional" not in self.helpers:
+            del self.hfs[f"hf_{P}_present"]
+        title = attr_unquoted(self.envs[0].iface.attrs, "helpstring") or self.envs[0].iface.name
+        short = P.upper().replace("_", "-")
+
+        o: List[str] = []
+        o += [f"/* packet-{P.replace('_', '-')}.c",
+              f" * Routines for {title} over ONC RPC dissection",
+              " *",
+              " * Do not modify this file. It was generated from",
+              f" * {idl_name} by",
+              " * idlcomp.py --wireshark, the IDL compiler of libdcerpc in",
+              " * https://github.com/sahlberg/libsmb2",
+              " *",
+              " * Wireshark - Network traffic analyzer",
+              " * By Gerald Combs <gerald@wireshark.org>",
+              " * Copyright 1998 Gerald Combs"]
+        if license:
+            o += [" *", f" * SPDX-License-Identifier: {license}"]
+        o += [" */", "",
+              "/*",
+              " * This is a DCE/RPC interface that is served as an ONC RPC program. The",
+              " * version of the interface is that of the program and an opnum is a",
+              " * procedure. The types of the IDL are XDR (RFC 4506) on the wire:",
+              " *   integers up to 32 bits, enums and bitmaps: an unsigned int",
+              " *   unique pointers: optional-data",
+              " *   strings: a string, in UTF-8",
+              " *   conformant arrays: their elements, without a count, as that is the",
+              " *     field before the array that size_is() names",
+              " *   unions: the arm, without a discriminant, as that is the field, or",
+              " *     the argument, that switch_is() names",
+              " */", "",
+              '#include "config.h"', "",
+              "#include <epan/packet.h>"]
+        if self.experts:
+            o.append("#include <epan/expert.h>")
+        if "xdr_stop" in self.helpers:
+            o.append("#include <epan/exceptions.h>")
+        if self.helpers & {"xdr_string", "xdr_opaque", "xdr_opaque_fixed"}:
+            o.append("#include <wsutil/ws_roundup.h>")
+        o += ["", '#include "packet-rpc.h"']
+        if any("&WERR" in h[4] or "&NT_" in h[4] for h in self.hfs.values()):
+            o.append('#include "packet-windows-common.h"')
+        o += ["", f"#define {P.upper()}_PROGRAM {self.programs.copy().pop()}", "",
+              f"void proto_register_{P}(void);",
+              f"void proto_reg_handoff_{P}(void);", "",
+              f"static int proto_{P};", ""]
+        o += [f"static int {v};" for v in sorted(self.hfs)] + [""]
+        etts = [f"ett_{P}"] + self.etts
+        o += [f"static int {v};" for v in etts] + [""]
+        experts = [e for e in WS_EXPERTS if e in self.experts]
+        if experts:
+            o += [f"static expert_field ei_{P}_{e};" for e in experts] + [""]
+        for h, text in WS_HELPERS.items():
+            if h in self.helpers:
+                o.append(text.replace("@P@", P).replace("@N@", str(self.max_args)))
+        o += self.body
+        o += [f"static const rpc_prog_vers_info {P}_vers_info[] = {{"] + info + ["};", ""]
+
+        o += ["void", f"proto_register_{P}(void)", "{",
+              "\tstatic hf_register_info hf[] = {"]
+        for v in sorted(self.hfs):
+            label, abbrev, ftype, base, strings, mask = self.hfs[v]
+            o += [f"\t\t{{ &{v},",
+                  f'\t\t\t{{ "{label}", "{abbrev}",',
+                  f"\t\t\t  {ftype}, {base}, {strings}, {mask},",
+                  "\t\t\t  NULL, HFILL }",
+                  "\t\t},"]
+        o += ["\t};", "\tstatic int *ett[] = {"]
+        o += [f"\t\t&{v}," for v in etts] + ["\t};"]
+        if experts:
+            o.append("\tstatic ei_register_info ei[] = {")
+            for e in experts:
+                group, sev, text = WS_EXPERTS[e]
+                o += [f"\t\t{{ &ei_{P}_{e},",
+                      f'\t\t\t{{ "{self.root}.expert.{e}", {group}, {sev},',
+                      f'\t\t\t  "{text}", EXPFILL }}', "\t\t},"]
+            o += ["\t};", f"\texpert_module_t *expert_{P};"]
+        o += ["", f'\tproto_{P} = proto_register_protocol("{title} (ONC RPC)",',
+              f'\t\t"{short}", "{P}");',
+              f"\tproto_register_field_array(proto_{P}, hf, array_length(hf));",
+              "\tproto_register_subtree_array(ett, array_length(ett));"]
+        if experts:
+            o += [f"\texpert_{P} = expert_register_protocol(proto_{P});",
+                  f"\texpert_register_field_array(expert_{P}, ei, array_length(ei));"]
+        o += ["}", "", "void", f"proto_reg_handoff_{P}(void)", "{",
+              f"\trpc_init_prog(proto_{P}, {P.upper()}_PROGRAM, ett_{P},",
+              f"\t\tarray_length({P}_vers_info), {P}_vers_info);", "}", "",
+              "/*",
+              " * Editor modelines  -  https://www.wireshark.org/tools/modelines.html",
+              " *", " * Local variables:", " * c-basic-offset: 8", " * tab-width: 8",
+              " * indent-tabs-mode: t", " * End:", " *",
+              " * vi: set shiftwidth=8 tabstop=8 noexpandtab:",
+              " * :indentSize=8:tabSize=8:noTabs=false:", " */", ""]
+        return "\n".join(o)
+
+
 def main(argv: List[str] = None) -> int:
     ap = argparse.ArgumentParser(
         description="Compile IDL to libdcerpc coder C sources"
@@ -3668,6 +4434,13 @@ def main(argv: List[str] = None) -> int:
         action="store_true",
         help="allow --stubs to overwrite an existing stubs file",
     )
+    ap.add_argument(
+        "--wireshark",
+        type=Path,
+        metavar="FILE",
+        help=("only write a Wireshark dissector (epan/dissectors/packet-*.c) "
+              "for the interface as an ONC RPC program"),
+    )
     args = ap.parse_args(argv)
 
     idl_path: Path = args.idl
@@ -3689,6 +4462,14 @@ def main(argv: List[str] = None) -> int:
         if not stem or stem[0].isdigit():
             stem = "idl_" + stem
         iface.name = stem
+
+    if args.wireshark is not None:
+        gen = WiresharkGen([TypeEnv(i) for i in ifaces], idl_path.stem)
+        m = re.search(r"SPDX-License-Identifier: (\S+)", idl_license(src))
+        args.wireshark.write_text(
+            gen.generate(idl_path.name, m.group(1) if m else ""), encoding="utf-8")
+        print(f"wrote {args.wireshark}")
+        return 0
 
     if args.stubs is not None and not iface.has_interface:
         print(
