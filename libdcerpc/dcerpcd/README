@@ -124,13 +124,22 @@ If the idl contains an endpoint description block, like this:
   uuid(d5d385d6-90b4-421b-89fb-5a08ca755dee),
   version(1.0),
   helpstring("A * X plus Y"),
-  endpoint("ncacn_np:[\\pipe\\axpy]"),
+  endpoint("ncacn_np:[\\pipe\\axpy]", "ncacn_ip_tcp:"),
   pointer_default(unique)
 ]
 
 Then the idl compiler will also generate the strings serviced.c needs to
 register the pipe with the master dcerpcd server, and a stub.c where you
 can fill in what the actual functions should do.
+
+ncacn_ip_tcp says that the interface is also served as DCE/RPC over TCP,
+without SMB2. The service then listens on a TCP port itself, any free one
+or the one given as in "ncacn_ip_tcp:[1234]", and tells dcerpcd, which adds
+the port to the endpoint mapper. Leave it out for a service that is only to
+be reached through its pipe.
+
+There is no authentication over TCP yet: anyone who can connect to the port
+can call the service, also when dcerpcd does not allow guests.
 
 
 Access control
@@ -139,7 +148,7 @@ If you want access control based on the user that sent the request
 you have to run the service as root. In that case the service will
 switch to the uid that the authenticated user mapped to locally
 while it handles what that user wrote to the pipe, stubs included.
-Guest and anonymous clients run as "nobody".
+Guest and anonymous clients, and all clients over TCP, run as "nobody".
 
 
 services

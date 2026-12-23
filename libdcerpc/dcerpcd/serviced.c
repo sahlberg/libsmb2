@@ -14,15 +14,22 @@
  *     IDL names (<name>_PIPE_NAME);
  *   - with -DSERVICE_INTERFACES='X(lsa) X(dssetup)', the pipe <name>
  *     (or -DSERVICE_PIPE_NAME='"..."') serves all of those interfaces.
- * Each X(i) links i_interface and i_procs from the coder and i_stubs from
- * the stubs .c.
+ * Each X(i) links i_interface, i_endpoints and i_procs from the coder and
+ * i_stubs from the stubs .c.
+ *
+ * If the IDL of an interface has a ncacn_ip_tcp endpoint, the service also
+ * listens on a TCP port and serves that interface there, as DCE/RPC without
+ * SMB2. dcerpcd is told the port, for its endpoint mapper, but does not see
+ * the traffic. All such interfaces of a service share the one port: the one
+ * in the IDL, or any free port if it has none ("ncacn_ip_tcp:").
  *
  * With -DSERVICE_INIT=<fn>, int fn(const char *config) is called before
  * registering, with the -c argument or NULL; if it fails the service does
  * not start.
  *
  * When the service runs as root, a client's DCE/RPC runs under its euid
- * (seteuid around each write; guest leaves credentials unchanged).
+ * (seteuid around each write; guest runs as nobody). There is no
+ * authentication over TCP, so those clients are all guests.
  * Non-root services skip switching and run stubs as themselves.
  */
 /*
@@ -48,7 +55,12 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #define SERVICE_STR(x)       SERVICE_STR2(x)
 
 #include <errno.h>
+#include <fcntl.h>
 #include <grp.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <pwd.h>
 #include <signal.h>
 #include <stdint.h>
@@ -91,6 +103,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 /* What idlcomp generates for each interface: coders and the stub table */
 #define X(i)                                                            \
         extern p_syntax_id_t SERVICE_PASTE(i, _interface);              \
+        extern const char *const SERVICE_PASTE(i, _endpoints)[];        \
         extern struct dcerpc_procedure SERVICE_PASTE(i, _procs)[];      \
         extern struct dcerpc_stub SERVICE_PASTE(i, _stubs)[];
 SERVICE_INTERFACES
@@ -99,16 +112,18 @@ SERVICE_INTERFACES
 struct service_interface {
         const char *name;
         const p_syntax_id_t *iface;
+        const char *const *endpoints;
         const struct dcerpc_procedure *procs;
         const struct dcerpc_stub *stubs;
 };
 
 static const struct service_interface service_interfaces[] = {
 #define X(i) { SERVICE_STR(i), &SERVICE_PASTE(i, _interface),           \
+               SERVICE_PASTE(i, _endpoints),                            \
                SERVICE_PASTE(i, _procs), SERVICE_PASTE(i, _stubs) },
         SERVICE_INTERFACES
 #undef X
-        { NULL, NULL, NULL, NULL }
+        { NULL, NULL, NULL, NULL, NULL }
 };
 
 #ifdef SERVICE_INIT
@@ -129,6 +144,26 @@ struct service_pipe {
 
 static struct dcerpc_server *srv;
 static struct service_pipe *pipes;
+
+/* A client's TCP connection */
+struct service_conn {
+        struct service_conn *next;
+        int fd;
+        struct dcerpc_server_pipe *rpc;
+        /* being sent: out[out_pos..out_len) */
+        size_t out_pos;
+        size_t out_len;
+        uint8_t out[0x10000];
+};
+
+#define MAX_CONNS 64
+
+/* The interfaces served over TCP. NULL, -1 and 0 if there are none. */
+static struct dcerpc_server *tcp_srv;
+static int tcp_listen_fd = -1;
+static uint16_t tcp_port;
+static struct service_conn *conns;
+static int num_conns;
 
 /*
  * Run the DCE/RPC of a client's write as the client.
@@ -282,6 +317,23 @@ read_all(int fd, void *buf, size_t len)
 }
 
 /*
+ * The port of the interface's ncacn_ip_tcp endpoint: 0 for any port, or -1
+ * if it does not have one.
+ */
+static int
+tcp_endpoint_port(const struct service_interface *si)
+{
+        const char *const *ep;
+
+        for (ep = si->endpoints; *ep; ep++) {
+                if (!strncmp(*ep, "ncacn_ip_tcp:", 13)) {
+                        return (*ep)[13] == '[' ? atoi(*ep + 14) : 0;
+                }
+        }
+        return -1;
+}
+
+/*
  * YAML registration for the control protocol documented in external.c:
  * the pipe, and the interfaces on it for dcerpcd's endpoint mapper.
  * Length prefix is little-endian uint32.
@@ -312,6 +364,12 @@ send_registration(int fd)
                         u->v4[2], u->v4[3], u->v4[4], u->v4[5],
                         u->v4[6], u->v4[7],
                         si->iface->vers, si->iface->vers_minor);
+                if (tcp_endpoint_port(si) >= 0 && len < sizeof(yaml)) {
+                        len += (size_t)snprintf(yaml + len,
+                                                sizeof(yaml) - len,
+                                                "      tcp_port: %u\n",
+                                                tcp_port);
+                }
         }
         if (len >= sizeof(yaml)) {
                 fprintf(stderr, SERVICE_NAME ": registration too large\n");
@@ -472,26 +530,23 @@ pipe_send_output(int fd, struct service_pipe *p)
 }
 
 /*
- * The client wrote to the pipe: run the DCE/RPC, whose stubs are called
- * before dcerpc_server_pipe_write() returns, as the client.
+ * Run the DCE/RPC a client wrote, whose stubs are called before
+ * dcerpc_server_pipe_write() returns, as the client. Returns 0, 1 if the
+ * client can not be served, or -1 if the service can not go on.
  */
 static int
-pipe_write(int fd, uint32_t id, const uint8_t *data, uint32_t len)
+rpc_write(struct dcerpc_server_pipe *rpc, int32_t uid, const uint8_t *data,
+          size_t len)
 {
-        struct service_pipe **pp = pipe_find(id);
         uid_t saved_euid;
         int rc;
 
-        if (pp == NULL) {
-                return 0; /* we closed it meanwhile */
-        }
-        if (enter_request_uid((*pp)->uid, &saved_euid) != 0) {
+        if (enter_request_uid(uid, &saved_euid) != 0) {
                 fprintf(stderr, SERVICE_NAME ": seteuid(%d) failed: %s\n",
-                        (int)(*pp)->uid, strerror(errno));
-                pipe_destroy(pp);
-                return send_msg(fd, DCERPCD_MSG_CLOSE, id, NULL, 0);
+                        (int)uid, strerror(errno));
+                return 1;
         }
-        rc = dcerpc_server_pipe_write((*pp)->rpc, data, len);
+        rc = dcerpc_server_pipe_write(rpc, data, len);
         if (leave_request_uid(saved_euid) != 0) {
                 fprintf(stderr, SERVICE_NAME ": CRITICAL: failed to restore "
                         "euid %u: %s\n", (unsigned)saved_euid,
@@ -499,7 +554,29 @@ pipe_write(int fd, uint32_t id, const uint8_t *data, uint32_t len)
                 return -1;
         }
         if (rc) {
-                fprintf(stderr, SERVICE_NAME ": pipe=%u: not DCE/RPC\n", id);
+                fprintf(stderr, SERVICE_NAME ": client did not send "
+                        "DCE/RPC\n");
+                return 1;
+        }
+        return 0;
+}
+
+/* The client wrote to the pipe */
+static int
+pipe_write(int fd, uint32_t id, const uint8_t *data, uint32_t len)
+{
+        struct service_pipe **pp = pipe_find(id);
+        int rc;
+
+        if (pp == NULL) {
+                return 0; /* we closed it meanwhile */
+        }
+        rc = rpc_write((*pp)->rpc, (*pp)->uid, data, len);
+        if (rc < 0) {
+                return -1;
+        }
+        if (rc) {
+                fprintf(stderr, SERVICE_NAME ": closing pipe=%u\n", id);
                 pipe_destroy(pp);
                 return send_msg(fd, DCERPCD_MSG_CLOSE, id, NULL, 0);
         }
@@ -562,13 +639,241 @@ handle_one_message(int fd)
         return rc;
 }
 
+/* ------------------------------------------------------------------ */
+/* DCE/RPC over TCP                                                    */
+/* ------------------------------------------------------------------ */
+
+/* Listen on port, or any if it is 0, for IPv6 and IPv4 */
+static int
+tcp_listen(int port)
+{
+        struct sockaddr_in6 in6;
+        struct sockaddr_in in;
+        struct sockaddr_storage ss;
+        socklen_t len = sizeof(ss);
+        int off = 0, on = 1;
+
+        memset(&in6, 0, sizeof(in6));
+        in6.sin6_family = AF_INET6;
+        in6.sin6_addr = in6addr_any;
+        in6.sin6_port = htons((uint16_t)port);
+        tcp_listen_fd = socket(AF_INET6, SOCK_STREAM, 0);
+        if (tcp_listen_fd >= 0) {
+                setsockopt(tcp_listen_fd, SOL_SOCKET, SO_REUSEADDR, &on,
+                           sizeof(on));
+                if (setsockopt(tcp_listen_fd, IPPROTO_IPV6, IPV6_V6ONLY, &off,
+                               sizeof(off)) != 0 ||
+                    bind(tcp_listen_fd, (struct sockaddr *)&in6,
+                         sizeof(in6)) != 0) {
+                        close(tcp_listen_fd);
+                        tcp_listen_fd = -1;
+                }
+        }
+        if (tcp_listen_fd < 0) {
+                /* no IPv6 on this host */
+                memset(&in, 0, sizeof(in));
+                in.sin_family = AF_INET;
+                in.sin_addr.s_addr = htonl(INADDR_ANY);
+                in.sin_port = htons((uint16_t)port);
+                tcp_listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+                if (tcp_listen_fd < 0) {
+                        return -1;
+                }
+                setsockopt(tcp_listen_fd, SOL_SOCKET, SO_REUSEADDR, &on,
+                           sizeof(on));
+                if (bind(tcp_listen_fd, (struct sockaddr *)&in,
+                         sizeof(in)) != 0) {
+                        return -1;
+                }
+        }
+        if (listen(tcp_listen_fd, 16) != 0 ||
+            fcntl(tcp_listen_fd, F_SETFL, O_NONBLOCK) != 0 ||
+            getsockname(tcp_listen_fd, (struct sockaddr *)&ss, &len) != 0) {
+                return -1;
+        }
+        tcp_port = ntohs(ss.ss_family == AF_INET6 ?
+                         ((struct sockaddr_in6 *)&ss)->sin6_port :
+                         ((struct sockaddr_in *)&ss)->sin_port);
+        return 0;
+}
+
+static void
+conn_destroy(struct service_conn **cp)
+{
+        struct service_conn *c = *cp;
+
+        printf(SERVICE_NAME ": close tcp fd=%d\n", c->fd);
+        *cp = c->next;
+        num_conns--;
+        dcerpc_server_pipe_destroy(c->rpc);
+        close(c->fd);
+        free(c);
+}
+
+static void
+conn_accept(void)
+{
+        struct sockaddr_storage ss;
+        socklen_t len = sizeof(ss);
+        struct service_conn *c;
+        char host[NI_MAXHOST];
+        int on = 1;
+        int fd;
+
+        fd = accept(tcp_listen_fd, (struct sockaddr *)&ss, &len);
+        if (fd < 0) {
+                return;
+        }
+        c = calloc(1, sizeof(*c));
+        if (c == NULL) {
+                close(fd);
+                return;
+        }
+        c->fd = fd;
+        c->rpc = dcerpc_server_pipe_create(tcp_srv, NULL);
+        if (c->rpc == NULL || fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
+                if (c->rpc) {
+                        dcerpc_server_pipe_destroy(c->rpc);
+                }
+                close(fd);
+                free(c);
+                return;
+        }
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+        setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+        c->next = conns;
+        conns = c;
+        num_conns++;
+        if (getnameinfo((struct sockaddr *)&ss, len, host, sizeof(host),
+                        NULL, 0, NI_NUMERICHOST) != 0) {
+                strcpy(host, "?");
+        }
+        printf(SERVICE_NAME ": open tcp fd=%d from %s\n", fd, host);
+}
+
+/* Send what the socket takes. Returns -1 if the connection is broken. */
+static int
+conn_flush(struct service_conn *c)
+{
+        while (1) {
+                ssize_t n;
+                int more;
+
+                if (c->out_pos == c->out_len) {
+                        c->out_pos = 0;
+                        c->out_len = dcerpc_server_pipe_read(c->rpc, c->out,
+                                                             sizeof(c->out),
+                                                             &more);
+                        if (c->out_len == 0) {
+                                return 0;
+                        }
+                }
+                n = send(c->fd, c->out + c->out_pos, c->out_len - c->out_pos,
+                         MSG_NOSIGNAL);
+                if (n < 0) {
+                        return errno == EAGAIN || errno == EWOULDBLOCK ||
+                                errno == EINTR ? 0 : -1;
+                }
+                c->out_pos += (size_t)n;
+        }
+}
+
+/*
+ * The connection is ready. A client that does not read its replies is not
+ * read from either: see conn_events(). Returns as rpc_write() does.
+ */
+static int
+conn_service(struct service_conn *c)
+{
+        uint8_t buf[0x10000];
+        ssize_t n;
+        int rc;
+
+        if (c->out_pos == c->out_len) {
+                n = recv(c->fd, buf, sizeof(buf), 0);
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK ||
+                              errno == EINTR)) {
+                        return 0;
+                }
+                if (n <= 0) {
+                        return 1;
+                }
+                rc = rpc_write(c->rpc, DCERPCD_UID_GUEST, buf, (size_t)n);
+                if (rc) {
+                        return rc;
+                }
+        }
+        return conn_flush(c) ? 1 : 0;
+}
+
+static short
+conn_events(const struct service_conn *c)
+{
+        return c->out_pos < c->out_len ? POLLOUT : POLLIN;
+}
+
+/* Wait for dcerpcd and the TCP clients, and serve them */
+static int
+serve(int fd)
+{
+        struct pollfd pfd[2 + MAX_CONNS];
+        struct service_conn *c, **cp;
+        int i, rc;
+
+        while (!stop_flag) {
+                pfd[0].fd = fd;
+                pfd[0].events = POLLIN;
+                /* poll() ignores a negative fd */
+                pfd[1].fd = num_conns < MAX_CONNS ? tcp_listen_fd : -1;
+                pfd[1].events = POLLIN;
+                for (i = 2, c = conns; c; i++, c = c->next) {
+                        pfd[i].fd = c->fd;
+                        pfd[i].events = conn_events(c);
+                }
+                if (poll(pfd, (nfds_t)i, -1) < 0) {
+                        if (errno == EINTR) {
+                                continue;
+                        }
+                        fprintf(stderr, SERVICE_NAME ": poll: %s\n",
+                                strerror(errno));
+                        return -1;
+                }
+                if (pfd[0].revents && handle_one_message(fd) != 0) {
+                        if (!stop_flag) {
+                                fprintf(stderr,
+                                        SERVICE_NAME ": control connection "
+                                        "closed or read error\n");
+                        }
+                        return -1;
+                }
+                for (i = 2, cp = &conns; *cp; i++) {
+                        rc = pfd[i].revents ? conn_service(*cp) : 0;
+                        if (rc < 0) {
+                                return -1;
+                        }
+                        if (rc) {
+                                conn_destroy(cp);
+                        } else {
+                                cp = &(*cp)->next;
+                        }
+                }
+                /* last, as it adds to conns */
+                if (pfd[1].revents) {
+                        conn_accept();
+                }
+        }
+        return 0;
+}
+
 static void
 usage(const char *prog)
 {
         fprintf(stderr,
                 "Usage: %s [-c config] [socket-path]\n"
                 "Register \\pipe\\" SERVICE_PIPE_NAME " with dcerpcd and "
-                "serve it.\n"
+                "serve it. Interfaces with a\n"
+                "ncacn_ip_tcp endpoint in their IDL are also served on a "
+                "TCP port.\n"
 #ifdef SERVICE_INIT
                 "  -c config    the service's config file\n"
 #endif
@@ -598,6 +903,52 @@ create_endpoint(void)
                 printf(SERVICE_NAME ": serving %s v%u.%u\n", si->name,
                        si->iface->vers, si->iface->vers_minor);
         }
+        return 0;
+}
+
+/* The TCP endpoint, if any interface has one */
+static int
+create_tcp_endpoint(void)
+{
+        const struct service_interface *si;
+        int want = -1;
+
+        for (si = service_interfaces; si->name; si++) {
+                int port = tcp_endpoint_port(si);
+
+                if (port < 0) {
+                        continue;
+                }
+                if (port > 65535 || (port && want > 0 && port != want)) {
+                        fprintf(stderr, SERVICE_NAME ": cannot serve %s on "
+                                "TCP port %d\n", si->name, port);
+                        return -1;
+                }
+                if (want <= 0) {
+                        want = port;
+                }
+                if (tcp_srv == NULL) {
+                        tcp_srv = dcerpc_server_create(SERVICE_PIPE_NAME);
+                }
+                if (tcp_srv == NULL ||
+                    dcerpc_server_add_interface(tcp_srv, si->iface, si->procs,
+                                                si->stubs,
+                                                DCERPC_SERVER_ALL_NDR)) {
+                        fprintf(stderr, SERVICE_NAME ": cannot serve %s over "
+                                "TCP\n", si->name);
+                        return -1;
+                }
+        }
+        if (want < 0) {
+                return 0;
+        }
+        if (tcp_listen(want) != 0) {
+                fprintf(stderr, SERVICE_NAME ": listen on TCP port %d: %s\n",
+                        want, strerror(errno));
+                return -1;
+        }
+        dcerpc_server_set_tcp_port(tcp_srv, tcp_port);
+        printf(SERVICE_NAME ": listening on TCP port %u\n", tcp_port);
         return 0;
 }
 
@@ -656,7 +1007,7 @@ main(int argc, char *argv[])
         }
         signal(SIGPIPE, SIG_IGN);
 
-        if (create_endpoint() != 0) {
+        if (create_endpoint() != 0 || create_tcp_endpoint() != 0) {
                 goto out;
         }
 
@@ -692,16 +1043,7 @@ main(int argc, char *argv[])
         printf(SERVICE_NAME ": registered \\pipe\\" SERVICE_PIPE_NAME
                " with dcerpcd on %s\n", sock_path);
 
-        while (!stop_flag) {
-                if (handle_one_message(fd) != 0) {
-                        if (!stop_flag) {
-                                fprintf(stderr,
-                                        SERVICE_NAME ": control connection "
-                                        "closed or read error\n");
-                        }
-                        break;
-                }
-        }
+        (void)serve(fd);
         printf(SERVICE_NAME ": shutting down\n");
         rc = 0;
 
@@ -709,8 +1051,17 @@ out:
         while (pipes) {
                 pipe_destroy(&pipes);
         }
+        while (conns) {
+                conn_destroy(&conns);
+        }
         if (srv) {
                 dcerpc_server_destroy(srv);
+        }
+        if (tcp_srv) {
+                dcerpc_server_destroy(tcp_srv);
+        }
+        if (tcp_listen_fd >= 0) {
+                close(tcp_listen_fd);
         }
         if (fd >= 0) {
                 close(fd);
