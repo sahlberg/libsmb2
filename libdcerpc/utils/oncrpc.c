@@ -41,6 +41,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 #include "oncrpc_coder.h"
 #include "pmap_coder.h"
+#include <dcerpc/srvsvc.h>
 
 #define RPC_VERSION     2
 #define RPC_PORT        "111"
@@ -57,6 +58,7 @@ static const struct program {
         { pmap2_PROGRAM, &pmap2_interface, pmap2_procs },
         { pmap3_PROGRAM, &pmap3_interface, pmap3_procs },
         { pmap4_PROGRAM, &pmap4_interface, pmap4_procs },
+        { srvsvc_PROGRAM, &srvsvc_interface, srvsvc_procs },
 };
 
 static enum dcerpc_encoding output_encoding = ENCODING_YAML;
