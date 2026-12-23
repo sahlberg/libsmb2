@@ -8084,9 +8084,120 @@ static int test_union_left_out(void)
         return failed;
 }
 
+/*
+ * A field that is not read, such as an optional one that is misspelled, is
+ * an error and not ignored.
+ */
+static int test_unexpected_field(void)
+{
+        static const struct {
+                const char *name;
+                uint32_t encoding;
+                const char *text;
+                int ok;
+        } texts[] = {
+                { "YAML", ENCODING_YAML,
+                  "NetrShareSetInfo: Request\n"
+                  "  ServerName: \\\\WIN16-1\n"
+                  "  NetName: Share\n"
+                  "  Level: SHARE_INFO_1\n"
+                  "  ShareInfo:\n"
+                  "    ShareInfo1:\n"
+                  "      NetName: Share\n"
+                  "      Type: STYPE_DISKTREE\n"
+                  "      Remark: New\n"
+                  "  ParmErr: 0\n"
+                  "\n"
+                  "# comment\n", 1 },
+                { "YAML, misspelled union", ENCODING_YAML,
+                  "NetrShareSetInfo: Request\n"
+                  "  ServerName: \\\\WIN16-1\n"
+                  "  NetName: Share\n"
+                  "  Level: SHARE_INFO_1\n"
+                  "  ShareInf:\n"
+                  "    ShareInfo1:\n"
+                  "      NetName: Share\n"
+                  "      Type: STYPE_DISKTREE\n"
+                  "      Remark: New\n"
+                  "  ParmErr: 0\n", 0 },
+                { "YAML, misspelled last field", ENCODING_YAML,
+                  "NetrShareSetInfo: Request\n"
+                  "  NetName: Share\n"
+                  "  Level: SHARE_INFO_1\n"
+                  "  ParmErrr: 0\n", 0 },
+                { "YAML, a list element too many", ENCODING_YAML,
+                  "NetrShareSetInfo: Request\n"
+                  "  NetName: Share\n"
+                  "  Level: SHARE_INFO_1\n"
+                  "  - 0\n", 0 },
+                { "JSON", ENCODING_JSON,
+                  "{ \"NetrShareSetInfo\": {\n"
+                  "  \"NetName\": \"Share\",\n"
+                  "  \"Level\": \"SHARE_INFO_1\",\n"
+                  "  \"ShareInfo\": { \"ShareInfo1\": {\n"
+                  "    \"NetName\": \"Share\",\n"
+                  "    \"Type\": \"STYPE_DISKTREE\",\n"
+                  "    \"Remark\": \"New\" } },\n"
+                  "  \"ParmErr\": 0 } }\n", 1 },
+                { "JSON, misspelled union", ENCODING_JSON,
+                  "{ \"NetrShareSetInfo\": {\n"
+                  "  \"NetName\": \"Share\",\n"
+                  "  \"Level\": \"SHARE_INFO_1\",\n"
+                  "  \"ShareInf\": { \"ShareInfo1\": {\n"
+                  "    \"NetName\": \"Share\",\n"
+                  "    \"Type\": \"STYPE_DISKTREE\",\n"
+                  "    \"Remark\": \"New\" } },\n"
+                  "  \"ParmErr\": 0 } }\n", 0 },
+                { "JSON, misspelled last field", ENCODING_JSON,
+                  "{ \"NetrShareSetInfo\": {\n"
+                  "  \"NetName\": \"Share\",\n"
+                  "  \"Level\": \"SHARE_INFO_1\",\n"
+                  "  \"ParmErrr\": 0 } }\n", 0 },
+        };
+        struct dcerpc_context *dce;
+        int failed = 0;
+        size_t i;
+
+        printf("A field that is not expected is refused\n");
+        dce = dcerpc_create_context(NULL);
+        if (dce == NULL) {
+                return 1;
+        }
+        for (i = 0; i < sizeof(texts) / sizeof(texts[0]); i++) {
+                struct dcerpc_iovec iov = {
+                        .buf = discard_const(texts[i].text),
+                        .max_offset = strlen(texts[i].text) + 1,
+                };
+                struct dcerpc_pdu *pdu;
+                int ok;
+
+                pdu = dcerpc_allocate_pdu(dce,
+                                DCERPC_DECODE | texts[i].encoding,
+                                sizeof(struct srvsvc_NetrShareSetInfo_req));
+                if (pdu == NULL) {
+                        failed = 1;
+                        break;
+                }
+                ok = dcerpc_do_coder("NetrShareSetInfo", dce, pdu, &iov,
+                                     dcerpc_get_pdu_payload(pdu),
+                                     srvsvc_NetrShareSetInfo_req_coder) == 0;
+                if (ok != texts[i].ok) {
+                        printf("  %s: %s\n", texts[i].name,
+                               ok ? "decoded" : "does not decode");
+                        failed = 1;
+                }
+                dcerpc_free_pdu(dce, pdu);
+        }
+        printf("  %s\n", failed ? "FAIL" : "PASS");
+        dcerpc_destroy_context(dce);
+        return failed;
+}
+
 int main(void)
 {
         int ret = test_union_left_out();
+
+        ret |= test_unexpected_field();
 
         return run_coder_tests(test_cases,
                                sizeof(test_cases) / sizeof(test_cases[0])) |

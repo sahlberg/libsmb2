@@ -240,7 +240,6 @@ So ResumeHandle could be left out of the example as well.
   - "no" means that the field is needed when the structure it is in is
     written, even if it is 0. With Level0 there has to be an EntriesRead.
 
-Be careful with the spelling of the fields that can be left out. A
-misspelled one counts as left out, and if no required field follows it,
-there is no error: it and the rest of the request are ignored. To see
-what is really sent, use dcerpc -x, but note that this also sends it.
+A misspelled field is an error, also when it is one that can be left out:
+"Unexpected YAML key ResumeHandel". To see what is really sent, use
+dcerpc -x, but note that this also sends it.

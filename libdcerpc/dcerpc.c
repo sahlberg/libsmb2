@@ -7027,6 +7027,14 @@ json_struct_coder(char *name, struct dcerpc_context *ctx,
                 if (ret) {
                         return ret;
                 }
+                ret = json_next_key(pdu, iov);
+                if (ret == 0) {
+                        printf("Unexpected JSON key %s in %s\n",
+                               pdu->json_key, name);
+                }
+                if (ret <= 0) {
+                        return -1;
+                }
                 if (json_expect_char(iov, '}') < 0) {
                         return -1;
                 }
@@ -7862,8 +7870,20 @@ yaml_do_coder(char *name, struct dcerpc_context *ctx, struct dcerpc_pdu *pdu,
                                name, pdu->yaml_key);
                         return -1;
                 }
-                return yaml_struct_coder(pdu->yaml_key, ctx, pdu, iov, ptr,
-                                         coder);
+                if (yaml_struct_coder(pdu->yaml_key, ctx, pdu, iov, ptr,
+                                      coder)) {
+                        return -1;
+                }
+                /* The end of the input has key "" and no value */
+                yaml_next_kv(pdu, iov);
+                if (pdu->yaml_key[0] != '\0' || pdu->yaml_val != NULL) {
+                        printf("Unexpected YAML %s %s in %s\n",
+                               pdu->yaml_key[0] ? "key" : "array element",
+                               pdu->yaml_key[0] ? pdu->yaml_key :
+                               pdu->yaml_val, name);
+                        return -1;
+                }
+                return 0;
         } else {
                 pdu->yaml_val = dcerpc_get_request(pdu) ? "Response" : "Request";
                 return yaml_struct_coder(name,ctx, pdu, iov, ptr, coder);
