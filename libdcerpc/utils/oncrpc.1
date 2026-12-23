@@ -1,5 +1,5 @@
 .\" SPDX-License-Identifier: BSD-2-Clause
-.TH ONCRPC 1 2026-12-17 libdcerpc "User Commands"
+.TH ONCRPC 1 2026-12-23 libdcerpc "User Commands"
 .SH NAME
 oncrpc \- send ONC RPC calls written in YAML to a server
 .SH SYNOPSIS
@@ -83,8 +83,16 @@ rpc://\fIhost\fR[:\fIport\fR]/\fIprogram\fR/\fIversion\fR
 .I host
 is a name or an address; an IPv6 address with a port is written in
 brackets.
+If
 .I port
-is 111, the portmapper, if it is omitted.
+is omitted,
+.B oncrpc
+asks the portmapper on the host, port 111, for the TCP port of the program.
+This call is not shown by
+.B \-H
+and
+.BR \-x .
+The portmapper itself is always called on port 111.
 .I program
 is a program number, such as 100000, or a name or alias from
 .IR /etc/rpc ,
@@ -105,9 +113,14 @@ and
 .BR "100000 version 3" " and " 4
 the portmapper (rpcbind):
 .BR NULL ,
+.BR SET ,
+.BR UNSET ,
 .B GETADDR
 and
 .BR DUMP .
+.TP
+.B 800001 version 3
+the Server Service, srvsvc, if it is served as ONC RPC.
 .SH FILES
 .TP
 .I /etc/rpc
@@ -136,6 +149,16 @@ $ echo NULL: | oncrpc rpc://nfs1/portmapper/3
 YAML:
 \-\-\-
 pmap3.NULL: Response
+.fi
+.RE
+.PP
+List the shares of
+.BR nas1 ,
+on the port its portmapper has for the program:
+.PP
+.RS
+.nf
+$ oncrpc rpc://nas1/800001/3 dcerpc-examples/srvsvc-NetrShareEnum.yaml
 .fi
 .RE
 .SH NOTES

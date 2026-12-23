@@ -26,6 +26,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #include <errno.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -75,8 +76,9 @@ static void usage(int status)
                 "  -x, --hex     Also show the XDR of each call and reply,\n"
                 "                as od -A x -t x1z does\n\n"
                 "URL format: rpc://<host>[:<port>]/<program>/<version>\n"
-                "The program is a number or a name from /etc/rpc, the port\n"
-                "is " RPC_PORT " if omitted.\n"
+                "The program is a number or a name from /etc/rpc. If\n"
+                "the port is omitted the portmapper on the host is asked for "
+                "it.\n"
                 "Request file is YAML (or stdin if omitted). Multiple requests\n"
                 "in one file are separated by a line consisting of only ---.\n");
         exit(status);
@@ -132,7 +134,10 @@ static int resolve_program(const char *name, uint32_t *program)
         return -1;
 }
 
-/* rpc://host[:port]/program/version, split in place */
+/*
+ * rpc://host[:port]/program/version, split in place. port is NULL if it is
+ * omitted.
+ */
 static int parse_url(char *url, char **host, char **port, char **program,
                      char **version)
 {
@@ -158,7 +163,7 @@ static int parse_url(char *url, char **host, char **port, char **program,
                 return -1;
         }
 
-        *port = RPC_PORT;
+        *port = NULL;
         if (**host == '[') {
                 p = strchr(*host, ']');
                 if (p == NULL) {
@@ -181,38 +186,19 @@ static int parse_url(char *url, char **host, char **port, char **program,
         return **host ? 0 : -1;
 }
 
-static int connect_host(const char *host, const char *port)
+static int connect_addr(const struct addrinfo *a)
 {
-        struct addrinfo hints = {
-                .ai_family = AF_UNSPEC,
-                .ai_socktype = SOCK_STREAM,
-        };
         struct timeval tv = { .tv_sec = RPC_TIMEOUT };
-        struct addrinfo *ai, *a;
-        int fd = -1;
-        int ret;
+        int fd, err;
 
-        ret = getaddrinfo(host, port, &hints, &ai);
-        if (ret) {
-                fprintf(stderr, "Failed to resolve %s: %s\n", host,
-                        gai_strerror(ret));
+        fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+        if (fd == -1) {
                 return -1;
         }
-        for (a = ai; a; a = a->ai_next) {
-                fd = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-                if (fd == -1) {
-                        continue;
-                }
-                if (connect(fd, a->ai_addr, a->ai_addrlen) == 0) {
-                        break;
-                }
+        if (connect(fd, a->ai_addr, a->ai_addrlen)) {
+                err = errno;
                 close(fd);
-                fd = -1;
-        }
-        freeaddrinfo(ai);
-        if (fd == -1) {
-                fprintf(stderr, "Failed to connect to %s port %s: %s\n",
-                        host, port, strerror(errno));
+                errno = err;
                 return -1;
         }
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
@@ -592,6 +578,203 @@ static int split_requests(char *text, char **reqs)
         }
 }
 
+/*
+ * Call a procedure of the portmapper. Returns the pdu that holds the reply,
+ * or NULL if there is none.
+ */
+static struct dcerpc_pdu *pmap_call(struct dcerpc_context *dce, int fd,
+                                    uint32_t vers,
+                                    struct dcerpc_procedure *proc, int opnum,
+                                    void *req)
+{
+        struct oncrpc_rpc_msg msg = {0}, rmsg = {0};
+        struct dcerpc_iovec in = {0}, out = {0};
+        struct dcerpc_pdu *pdu, *rep_pdu = NULL;
+        uint8_t *buf = NULL;
+        size_t len;
+        int ok = 0;
+
+        while (proc->opnum != opnum) {
+                proc++;
+        }
+        msg.xid = (uint32_t)time(NULL);
+        msg.type = ONCRPC_CALL;
+        msg.cbody.rpcvers = RPC_VERSION;
+        msg.cbody.prog = pmap2_PROGRAM;
+        msg.cbody.vers = vers;
+        msg.cbody.proc = opnum;
+        pdu = dcerpc_allocate_pdu(dce, DCERPC_ENCODE | ENCODING_XDR,
+                                  proc->req_size);
+        if (pdu == NULL ||
+            dcerpc_do_coder("ONC-RPC", dce, pdu, &out, &msg,
+                            oncrpc_rpc_msg_coder) ||
+            dcerpc_do_coder(proc->name, dce, pdu, &out, req,
+                            proc->req_coder) ||
+            send_record(fd, out.buf, out.offset)) {
+                goto out;
+        }
+        buf = recv_record(fd, &len);
+        rep_pdu = dcerpc_allocate_pdu(dce, DCERPC_DECODE | ENCODING_XDR,
+                                      proc->rep_size);
+        if (buf == NULL || rep_pdu == NULL) {
+                goto out;
+        }
+        in.buf = buf;
+        in.max_offset = len;
+        ok = dcerpc_do_coder("ONC-RPC", dce, rep_pdu, &in, &rmsg,
+                             oncrpc_rpc_msg_coder) == 0 &&
+                rmsg.xid == msg.xid && rmsg.type == ONCRPC_REPLY &&
+                rmsg.rbody.stat == ONCRPC_MSG_ACCEPTED &&
+                rmsg.rbody.areply.stat == ONCRPC_SUCCESS &&
+                dcerpc_do_coder(proc->name, dce, rep_pdu, &in,
+                                dcerpc_get_pdu_payload(rep_pdu),
+                                proc->rep_coder) == 0;
+ out:
+        free(buf);
+        dcerpc_free_iovec(&out);
+        if (pdu) {
+                dcerpc_free_pdu(dce, pdu);
+        }
+        if (rep_pdu && !ok) {
+                dcerpc_free_pdu(dce, rep_pdu);
+                rep_pdu = NULL;
+        }
+        return rep_pdu;
+}
+
+/*
+ * Ask the portmapper on fd for the TCP port of a program. Returns 0 if the
+ * program is not registered, -1 if there is no answer.
+ */
+static int pmap_getport(struct dcerpc_context *dce, int fd, int family,
+                        const struct program *prog)
+{
+        struct pmap2_GETPORT_req req2 = {
+                .mapping = {
+                        .prog = prog->program,
+                        .vers = prog->interface->vers,
+                        .prot = PMAP2_IPPROTO_TCP,
+                },
+        };
+        struct pmap3_GETADDR_req req3 = {
+                .rpcb = {
+                        .r_prog = prog->program,
+                        .r_vers = prog->interface->vers,
+                        .r_netid = "tcp6", .r_addr = "", .r_owner = "",
+                },
+        };
+        struct dcerpc_pdu *pdu;
+        unsigned int hi, lo;
+        const char *p;
+        int port = -1;
+
+        /* Version 2 is the one every portmapper has, but it is IPv4 only */
+        if (family == AF_INET) {
+                pdu = pmap_call(dce, fd, pmap2_interface.vers, pmap2_procs,
+                                PMAP2_GETPORT, &req2);
+                if (pdu) {
+                        struct pmap2_GETPORT_rep *rep =
+                                dcerpc_get_pdu_payload(pdu);
+
+                        port = rep->port <= 65535 ? (int)rep->port : -1;
+                }
+        } else {
+                pdu = pmap_call(dce, fd, pmap3_interface.vers, pmap3_procs,
+                                PMAP3_GETADDR, &req3);
+                if (pdu) {
+                        struct pmap3_GETADDR_rep *rep =
+                                dcerpc_get_pdu_payload(pdu);
+
+                        /* "<address>.<port / 256>.<port % 256>", or "" */
+                        p = rep->addr ? strrchr(rep->addr, '.') : NULL;
+                        while (p && p > rep->addr && *--p != '.') {
+                        }
+                        if (rep->addr == NULL || *rep->addr == '\0') {
+                                port = 0;
+                        } else if (p && sscanf(p, ".%u.%u", &hi, &lo) == 2 &&
+                                   hi < 256 && lo < 256) {
+                                port = (int)(hi << 8 | lo);
+                        }
+                }
+        }
+        if (pdu) {
+                dcerpc_free_pdu(dce, pdu);
+        }
+        return port;
+}
+
+/*
+ * Connect to the program on host. If port is NULL the portmapper at each
+ * address of the host is asked for it, until one knows the program.
+ */
+static int connect_program(struct dcerpc_context *dce, const char *host,
+                           const char *port, const struct program *prog)
+{
+        struct addrinfo hints = {
+                .ai_family = AF_UNSPEC,
+                .ai_socktype = SOCK_STREAM,
+        };
+        const char *first = port ? port : RPC_PORT;
+        struct addrinfo *ai, *a;
+        char error[256] = "";
+        int fd = -1;
+        int ret;
+
+        ret = getaddrinfo(host, first, &hints, &ai);
+        if (ret) {
+                fprintf(stderr, "Failed to resolve %s: %s\n", host,
+                        gai_strerror(ret));
+                return -1;
+        }
+        for (a = ai; a; a = a->ai_next) {
+                fd = connect_addr(a);
+                if (fd == -1) {
+                        /* what a portmapper said is worth more than this */
+                        if (error[0] == '\0') {
+                                snprintf(error, sizeof(error), "Failed to "
+                                         "connect to %s port %s: %s", host,
+                                         first, strerror(errno));
+                        }
+                        continue;
+                }
+                if (port) {
+                        break;
+                }
+
+                ret = pmap_getport(dce, fd, a->ai_family, prog);
+                close(fd);
+                fd = -1;
+                if (ret <= 0) {
+                        snprintf(error, sizeof(error), ret ?
+                                 "No answer from the portmapper on %s for "
+                                 "program %u version %u" :
+                                 "The portmapper on %s has no program %u "
+                                 "version %u over TCP", host, prog->program,
+                                 prog->interface->vers);
+                        continue;
+                }
+                if (a->ai_family == AF_INET6) {
+                        ((struct sockaddr_in6 *)a->ai_addr)->sin6_port =
+                                htons((uint16_t)ret);
+                } else {
+                        ((struct sockaddr_in *)a->ai_addr)->sin_port =
+                                htons((uint16_t)ret);
+                }
+                fd = connect_addr(a);
+                if (fd != -1) {
+                        break;
+                }
+                snprintf(error, sizeof(error), "Failed to connect to %s port "
+                         "%d, from the portmapper: %s", host, ret,
+                         strerror(errno));
+        }
+        freeaddrinfo(ai);
+        if (fd == -1) {
+                fprintf(stderr, "%s\n", error);
+        }
+        return fd;
+}
+
 int main(int argc, char *argv[])
 {
         static char text[65536];
@@ -684,7 +867,11 @@ int main(int argc, char *argv[])
                 fprintf(stderr, "Failed to create a dcerpc context\n");
                 exit(10);
         }
-        fd = connect_host(host, port);
+        /* The portmapper itself is always on the same port */
+        if (port == NULL && prognum == pmap2_PROGRAM) {
+                port = RPC_PORT;
+        }
+        fd = connect_program(dce, host, port, prog);
         if (fd == -1) {
                 exit(10);
         }
