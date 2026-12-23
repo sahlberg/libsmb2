@@ -21,6 +21,8 @@ Supported:
   - interface attributes: uuid, version, endpoint, pointer_default,
     helpstring / annotation (registration text for dcerpcd serviced),
     program(n) (the ONC RPC program number, <iface>_PROGRAM)
+    endpoint("ncacn_np:[\\pipe\\x]", "ncacn_ip_tcp:") may list several;
+    ncacn_ip_tcp without a port is a dynamic one
   - several interface blocks in one file, e.g. the versions of a program;
     each has its own typedefs and C prefix (its name), and they all go
     into the one coder .c / .h / server .h
@@ -98,8 +100,9 @@ Supported:
 Emits:
   - coder .h: type / req / rep structs, enum/bitmap/const constants, opnum
     #defines (e.g. SRVSVC_NETRSHAREENUM 0x0f), coder prototypes,
-    extern <iface>_interface and <iface>_procs[]
-  - coder .c: p_syntax_id_t <iface>_interface, the coders and
+    extern <iface>_interface, <iface>_endpoints[] and <iface>_procs[]
+  - coder .c: p_syntax_id_t <iface>_interface, <iface>_endpoints[] (the
+    endpoint() strings, terminated by NULL), the coders and
     struct dcerpc_procedure <iface>_procs[] (opnum → req/rep coders + sizes;
     each named "<iface>.<procedure>", the root key in YAML and JSON)
   - server .h (<name>_server.h; full interfaces only): <iface>_UUID_STR /
@@ -911,6 +914,14 @@ def pipe_base_from_endpoint(endpoint: Optional[str]) -> Optional[str]:
         rest = rest.strip()
         return rest if rest else None
     return None
+
+
+def endpoint_strings(attrs: List[Attr]) -> List[str]:
+    """
+    The strings of endpoint("ncacn_np:[\\pipe\\x]", "ncacn_ip_tcp:"), still
+    escaped, as C needs them too.
+    """
+    return re.findall(r'"((?:[^"\\]|\\.)*)"', attr_arg(attrs, "endpoint") or "")
 
 
 class TypeEnv:
@@ -1829,6 +1840,9 @@ def gen_prototypes(env: TypeEnv) -> str:
         vers = attr_arg(env.iface.attrs, "version") or "1.0"
         lines.append(f"/* interface {env.iface.name} uuid({uuid}) version({vers}) */")
         lines.append(f"extern p_syntax_id_t {env.prefix}_interface;")
+        lines.append("")
+        lines.append("/* The endpoints in the IDL, terminated by NULL */")
+        lines.append(f"extern const char *const {env.prefix}_endpoints[];")
         lines.append("")
         # wire pipe base from the endpoint attribute (e.g. "srvsvc")
         endpoint = attr_unquoted(env.iface.attrs, "endpoint")
@@ -3309,6 +3323,12 @@ def gen_interface_uuid(env: TypeEnv) -> str:
     lines.append(f"        {{{env.prefix.upper()}_UUID}}, {major}, {minor}")
     lines.append("};")
     lines.append("")
+    lines.append(f"const char *const {env.prefix}_endpoints[] = {{")
+    for ep in endpoint_strings(env.iface.attrs):
+        lines.append(f'        "{ep}",')
+    lines.append("        NULL")
+    lines.append("};")
+    lines.append("")
     return "\n".join(lines)
 
 
@@ -3384,7 +3404,7 @@ def exported_symbols(env: TypeEnv, c_src: str) -> List[str]:
     static = set(re.findall(r"^static [^\n]*\n([A-Za-z_][A-Za-z0-9_]*)\(",
                             c_src, flags=re.M))
     syms = (funcs - static) | set(
-        re.findall(r"^(?:p_syntax_id_t|struct dcerpc_procedure) "
+        re.findall(r"^(?:p_syntax_id_t |struct dcerpc_procedure |const char \*const )"
                    r"([A-Za-z_][A-Za-z0-9_]*)", c_src, flags=re.M))
     return sorted(syms, key=lambda x: x.lower())
 
