@@ -49,6 +49,8 @@ struct dcerpc_gss {
         gss_cred_id_t cred;
         OM_uint32 flags;
         int established;
+        char *principal;        /* the client, on a server */
+        char *local_user;
         char error[512];
 };
 
@@ -119,6 +121,8 @@ dcerpc_gss_destroy(struct dcerpc_gss *gss)
         if (gss->cred != GSS_C_NO_CREDENTIAL) {
                 gss_release_cred(&min, &gss->cred);
         }
+        free(gss->principal);
+        free(gss->local_user);
         free(gss);
 }
 
@@ -176,6 +180,29 @@ dcerpc_gss_init(struct dcerpc_gss *gss, const char *principal,
         return 0;
 }
 
+/* Move the token gssapi made, if any, to *out. Returns 0, or -1. */
+static int
+gss_take_token(struct dcerpc_gss *gss, gss_buffer_t tok, uint8_t **out,
+               size_t *out_len)
+{
+        OM_uint32 min;
+        int rc = 0;
+
+        if (tok->length) {
+                *out = malloc(tok->length);
+                if (*out == NULL) {
+                        snprintf(gss->error, sizeof(gss->error),
+                                 "Out of memory");
+                        rc = -1;
+                } else {
+                        memcpy(*out, tok->value, tok->length);
+                        *out_len = tok->length;
+                }
+        }
+        gss_release_buffer(&min, tok);
+        return rc;
+}
+
 /*
  * The next leg of the AP exchange: in is the peer's token, NULL for the
  * first leg. *out, malloc()ed, is the token to send, NULL if there is
@@ -204,18 +231,9 @@ dcerpc_gss_step(struct dcerpc_gss *gss, const uint8_t *in, size_t in_len,
                 gss_release_buffer(&min2, &otok);
                 return -1;
         }
-        if (otok.length) {
-                *out = malloc(otok.length);
-                if (*out == NULL) {
-                        snprintf(gss->error, sizeof(gss->error),
-                                 "Out of memory");
-                        gss_release_buffer(&min2, &otok);
-                        return -1;
-                }
-                memcpy(*out, otok.value, otok.length);
-                *out_len = otok.length;
+        if (gss_take_token(gss, &otok, out, out_len)) {
+                return -1;
         }
-        gss_release_buffer(&min2, &otok);
         if (maj & GSS_S_CONTINUE_NEEDED) {
                 return 1;
         }
@@ -229,6 +247,124 @@ dcerpc_gss_step(struct dcerpc_gss *gss, const uint8_t *in, size_t in_len,
         }
         gss->established = 1;
         return 0;
+}
+
+/* A NUL terminated copy of buf, NULL if it has a NUL itself */
+static char *
+gss_dup_string(const gss_buffer_desc *buf)
+{
+        char *s;
+
+        if (buf->length == 0 || memchr(buf->value, 0, buf->length)) {
+                return NULL;
+        }
+        s = malloc(buf->length + 1);
+        if (s != NULL) {
+                memcpy(s, buf->value, buf->length);
+                s[buf->length] = '\0';
+        }
+        return s;
+}
+
+/* Who the client is. No local user is not an error here. */
+static int
+gss_get_client(struct dcerpc_gss *gss, gss_name_t name)
+{
+        gss_buffer_desc buf = GSS_C_EMPTY_BUFFER;
+        OM_uint32 maj, min;
+
+        maj = gss_display_name(&min, name, &buf, NULL);
+        if (GSS_ERROR(maj)) {
+                gss_set_failed(gss, "Kerberos client name", maj, min);
+                return -1;
+        }
+        gss->principal = gss_dup_string(&buf);
+        gss_release_buffer(&min, &buf);
+        if (gss->principal == NULL) {
+                snprintf(gss->error, sizeof(gss->error),
+                         "Bad Kerberos client name");
+                return -1;
+        }
+        maj = gss_localname(&min, name, &krb5_mech, &buf);
+        if (!GSS_ERROR(maj)) {
+                gss->local_user = gss_dup_string(&buf);
+                gss_release_buffer(&min, &buf);
+        }
+        return 0;
+}
+
+int
+dcerpc_gss_accept(struct dcerpc_gss *gss, int seal, const uint8_t *in,
+                  size_t in_len, uint8_t **out, size_t *out_len)
+{
+        OM_uint32 want = GSS_C_MUTUAL_FLAG | GSS_C_REPLAY_FLAG |
+                GSS_C_SEQUENCE_FLAG | GSS_C_INTEG_FLAG | GSS_C_DCE_STYLE |
+                (seal ? GSS_C_CONF_FLAG : 0);
+        gss_buffer_desc itok, otok = GSS_C_EMPTY_BUFFER;
+        gss_name_t name = GSS_C_NO_NAME;
+        gss_OID mech = GSS_C_NO_OID;
+        OM_uint32 maj, min, min2, got = 0;
+        int rc = -1;
+
+        *out = NULL;
+        *out_len = 0;
+        itok.value = discard_const(in);
+        itok.length = in_len;
+        maj = gss_accept_sec_context(&min, &gss->context,
+                                     GSS_C_NO_CREDENTIAL, &itok,
+                                     GSS_C_NO_CHANNEL_BINDINGS, &name, &mech,
+                                     &otok, &got, NULL, NULL);
+        if (GSS_ERROR(maj)) {
+                gss_set_failed(gss, "Kerberos authentication failed", maj,
+                               min);
+                gss_release_buffer(&min2, &otok);
+                goto out;
+        }
+        if (gss_take_token(gss, &otok, out, out_len)) {
+                goto out;
+        }
+        if (maj & GSS_S_CONTINUE_NEEDED) {
+                rc = 1;
+                goto out;
+        }
+        /* The token chose the mechanism: it has to be Kerberos itself */
+        if (mech == GSS_C_NO_OID || mech->length != krb5_mech.length ||
+            memcmp(mech->elements, krb5_mech.elements, mech->length)) {
+                snprintf(gss->error, sizeof(gss->error),
+                         "The client did not use Kerberos");
+                goto out;
+        }
+        if ((got & want) != want) {
+                snprintf(gss->error, sizeof(gss->error), "Kerberos context "
+                         "lacks flags 0x%x", want & ~got);
+                goto out;
+        }
+        if (gss_get_client(gss, name)) {
+                goto out;
+        }
+        gss->established = 1;
+        rc = 0;
+ out:
+        if (name != GSS_C_NO_NAME) {
+                gss_release_name(&min2, &name);
+        }
+        if (rc < 0) {
+                free(*out);
+                *out = NULL;
+        }
+        return rc;
+}
+
+const char *
+dcerpc_gss_principal(const struct dcerpc_gss *gss)
+{
+        return gss->principal;
+}
+
+const char *
+dcerpc_gss_local_user(const struct dcerpc_gss *gss)
+{
+        return gss->local_user;
 }
 
 /* The length of the token protecting len bytes, 0 on failure */

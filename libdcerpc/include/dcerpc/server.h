@@ -27,7 +27,8 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
  * order, as each interface allows) and bind time feature negotiation;
  * reassembles fragmented REQUESTs; dispatches them; and fragments the
  * RESPONSEs to the negotiated size. Replies are little-endian, as
- * Windows sends them. Authentication trailers are ignored.
+ * Windows sends them. Authentication trailers are ignored, unless
+ * dcerpc_server_set_kerberos() is used.
  *
  * An interface is served either from its IDL coders and a table of stub
  * implementations (dcerpc_server_add_interface()), which decode the
@@ -105,6 +106,26 @@ int dcerpc_server_set_max_xmit_frag(struct dcerpc_server *srv, uint16_t max);
  * connection. The pipe name is then only used in log messages.
  */
 void dcerpc_server_set_tcp_port(struct dcerpc_server *srv, uint16_t port);
+/*
+ * Let clients authenticate with Kerberos (auth type
+ * DCERPC_AUTH_TYPE_KERBEROS, at the integrity or privacy level), for a
+ * transport that does not do that itself. The key is from the default
+ * keytab (KRB5_KTNAME). Once a client has started to authenticate it has
+ * to finish that, and all its requests must be protected, as the replies
+ * are. Clients that do not authenticate are still served: see
+ * dcerpc_server_set_authorize(). Returns -1 if libdcerpc was built without
+ * Kerberos.
+ */
+int dcerpc_server_set_kerberos(struct dcerpc_server *srv);
+/*
+ * Called with each complete request, before it is decoded and its stub is
+ * called. Returns 0 to go on, or a FAULT status to answer with instead.
+ */
+typedef uint32_t (*dcerpc_server_authorize_fn)(struct dcerpc_server_pipe *pipe,
+                                               void *private_data);
+void dcerpc_server_set_authorize(struct dcerpc_server *srv,
+                                 dcerpc_server_authorize_fn fn,
+                                 void *private_data);
 
 /* How much a log message matters */
 #define DCERPC_SERVER_LOG_ERROR  0  /* bad input, or the server failed */
@@ -165,6 +186,14 @@ struct dcerpc_server_pipe *dcerpc_server_pipe_create(struct dcerpc_server *srv,
 void dcerpc_server_pipe_destroy(struct dcerpc_server_pipe *pipe);
 void *dcerpc_server_pipe_get_private(struct dcerpc_server_pipe *pipe);
 struct dcerpc_server *dcerpc_server_pipe_get_server(struct dcerpc_server_pipe *pipe);
+/*
+ * The Kerberos principal of the client, NULL if it is not authenticated,
+ * and the local user that is according to krb5.conf (auth_to_local; by
+ * default the user of the same name, for the default realm only), NULL if
+ * there is none.
+ */
+const char *dcerpc_server_pipe_get_principal(struct dcerpc_server_pipe *pipe);
+const char *dcerpc_server_pipe_get_local_user(struct dcerpc_server_pipe *pipe);
 
 /*
  * Bytes the client wrote. Every complete PDU is processed (and every

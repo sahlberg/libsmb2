@@ -25,7 +25,7 @@ target_compile_definitions(tcp-test PRIVATE "_U_=__attribute__((unused))")
 target_link_libraries(tcp-test dcerpc ${CMAKE_DL_LIBS})
 add_test(NAME tcp-test COMMAND tcp-test)
 
-# gss-rpc-test provides the gss_*() calls libdcerpc makes
+# gss-rpc-test and gss-server-test provide the gss_*() calls libdcerpc makes
 if(HAVE_GSSAPI)
   add_executable(gss-rpc-test gss-rpc-test.c)
   target_compile_definitions(gss-rpc-test PRIVATE
@@ -33,6 +33,12 @@ if(HAVE_GSSAPI)
   target_link_libraries(gss-rpc-test dcerpc ${LIBDCERPC_GSSAPI}
                         -Wl,--allow-multiple-definition)
   add_test(NAME gss-rpc-test COMMAND gss-rpc-test)
+  add_executable(gss-server-test gss-server-test.c)
+  target_compile_definitions(gss-server-test PRIVATE
+                             "_U_=__attribute__((unused))")
+  target_link_libraries(gss-server-test dcerpc ${LIBDCERPC_GSSAPI}
+                        -Wl,--allow-multiple-definition)
+  add_test(NAME gss-server-test COMMAND gss-server-test)
 endif()
 
 # schannel-rpc-test plays the server over a fake transport: it provides

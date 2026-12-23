@@ -42,6 +42,7 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #define PTYPE_FAULT              3
 #define PTYPE_BIND              11
 #define PTYPE_BIND_ACK          12
+#define PTYPE_BIND_NAK          13
 #define PTYPE_ALTER_CONTEXT     14
 #define PTYPE_ALTER_CONTEXT_RESP 15
 #define PTYPE_AUTH3             16
@@ -51,6 +52,8 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 
 #define PFC_FIRST_FRAG          0x01
 #define PFC_LAST_FRAG           0x02
+/* in BIND and BIND_ACK ([MS-RPCE] 2.2.2.3) */
+#define PFC_SUPPORT_HEADER_SIGN 0x04
 #define PFC_OBJECT_UUID         0x80
 
 #define DREP_LITTLE_ENDIAN      0x10
@@ -63,7 +66,15 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 #define REASON_ABSTRACT_SYNTAX_NOT_SUPPORTED 1
 #define REASON_TRANSFER_SYNTAXES_NOT_SUPPORTED 2
 
+/* Reasons of a BIND_NAK ([C706] 12.6.3.1, [MS-RPCE] 2.2.2.5) */
+#define NAK_AUTH_TYPE_NOT_RECOGNIZED 8
+#define NAK_INVALID_CHECKSUM    9
+
 #define COMMON_HDR              16
+/* auth_type, auth_level, auth_pad_length, reserved, auth_context_id */
+#define SEC_TRAILER             8
+/* The stub before a sec_trailer is padded to this ([MS-RPCE] 2.2.2.11) */
+#define AUTH_PAD_ALIGN          16
 #define REQUEST_HDR             8   /* alloc_hint, p_cont_id, opnum */
 #define RESPONSE_HDR            8   /* alloc_hint, p_cont_id, cancel, pad */
 
@@ -105,6 +116,9 @@ struct dcerpc_server {
         int npipes;
         uint16_t max_xmit;              /* 0, or the largest we send */
         uint16_t tcp_port;              /* 0 for a named pipe */
+        int kerberos;
+        dcerpc_server_authorize_fn authorize_fn;
+        void *authorize_private;
         dcerpc_server_log_fn log_fn;
         void *log_private;
         int log_level;
@@ -136,6 +150,17 @@ struct dcerpc_server_pipe {
         struct pres_context *contexts;
         int ncontexts;
         uint16_t max_xmit;
+
+        enum {
+                AUTH_NONE,              /* the client did not ask for it */
+                AUTH_STARTED,           /* waiting for its AUTH3 */
+                AUTH_DONE,
+                AUTH_FAILED
+        } auth;
+        struct dcerpc_gss *gss;
+        uint8_t auth_level;
+        uint32_t auth_context_id;
+        int header_sign;
 
         /* bytes written that do not yet form a complete PDU */
         uint8_t *in_buf;
@@ -427,6 +452,26 @@ dcerpc_server_set_tcp_port(struct dcerpc_server *srv, uint16_t port)
         srv->tcp_port = port;
 }
 
+int
+dcerpc_server_set_kerberos(struct dcerpc_server *srv _U_)
+{
+#ifdef HAVE_GSSAPI
+        srv->kerberos = 1;
+        return 0;
+#else
+        return -1;
+#endif
+}
+
+void
+dcerpc_server_set_authorize(struct dcerpc_server *srv,
+                            dcerpc_server_authorize_fn fn,
+                            void *private_data)
+{
+        srv->authorize_fn = fn;
+        srv->authorize_private = private_data;
+}
+
 const char *
 dcerpc_server_get_pipe_name(struct dcerpc_server *srv)
 {
@@ -531,6 +576,9 @@ dcerpc_server_pipe_destroy(struct dcerpc_server_pipe *pipe)
                 c->pipe = NULL;
         }
         pipe->srv->npipes--;
+#ifdef HAVE_GSSAPI
+        dcerpc_gss_destroy(pipe->gss);
+#endif
         free(pipe->contexts);
         free(pipe->in_buf);
         free(pipe->req_stub);
@@ -640,27 +688,105 @@ put_common(uint8_t *p, uint8_t ptype, uint8_t pfc, uint16_t frag_len,
         put32(p + 12, call_id);
 }
 
-static int
-queue_fault(struct dcerpc_server_pipe *pipe, uint32_t call_id,
-            uint16_t context_id, uint32_t status)
+/* The sec_trailer of an output PDU, and room for its token */
+static uint8_t *
+put_sec_trailer(struct dcerpc_server_pipe *pipe, uint8_t *p, uint8_t pad)
 {
-        uint8_t *p = out_reserve(pipe, 32);
+        p[0] = DCERPC_AUTH_TYPE_KERBEROS;
+        p[1] = pipe->auth_level;
+        p[2] = pad;
+        p[3] = 0;
+        put32(p + 4, pipe->auth_context_id);
+        return p + SEC_TRAILER;
+}
 
-        if (p == NULL) {
-                return -1;
+/* The length of the token that protects a PDU, 0 if none does */
+static size_t
+auth_token_len(struct dcerpc_server_pipe *pipe _U_)
+{
+#ifdef HAVE_GSSAPI
+        if (pipe->auth == AUTH_DONE) {
+                return dcerpc_gss_token_len(pipe->gss, pipe->auth_level ==
+                                            DCERPC_AUTH_LEVEL_PRIVACY,
+                                            AUTH_PAD_ALIGN);
         }
-        put_common(p, PTYPE_FAULT, PFC_FIRST_FRAG | PFC_LAST_FRAG, 32,
-                   call_id);
-        put32(p + 16, 0);               /* alloc_hint */
-        put16(p + 20, context_id);
-        p[22] = 0;                      /* cancel_count */
-        put32(p + 24, status);
+#endif
         return 0;
 }
 
 /*
+ * A RESPONSE fragment or a FAULT with this data after the 24 byte header.
+ * Once the client has authenticated it is signed or sealed, as part of a
+ * sequence: so in the order it is sent.
+ */
+static int
+queue_pdu(struct dcerpc_server_pipe *pipe, uint8_t ptype, uint8_t pfc,
+          uint32_t call_id, uint16_t context_id, uint32_t alloc_hint,
+          const uint8_t *data, size_t len)
+{
+        size_t hdr = COMMON_HDR + RESPONSE_HDR;
+        size_t token_len = auth_token_len(pipe);
+        size_t pad = 0, total = hdr + len;
+        uint8_t *p;
+
+        if (pipe->auth == AUTH_DONE) {
+                if (token_len == 0) {
+                        return -1;
+                }
+                pad = (AUTH_PAD_ALIGN - len % AUTH_PAD_ALIGN) %
+                        AUTH_PAD_ALIGN;
+                total += pad + SEC_TRAILER + token_len;
+        }
+        p = out_reserve(pipe, total);
+        if (p == NULL) {
+                return -1;
+        }
+        put_common(p, ptype, pfc, (uint16_t)total, call_id);
+        put32(p + 16, alloc_hint);
+        put16(p + 20, context_id);
+        if (len) {
+                memcpy(p + hdr, data, len);
+        }
+#ifdef HAVE_GSSAPI
+        if (pipe->auth == AUTH_DONE) {
+                size_t pre = pipe->header_sign ? hdr : 0;
+                size_t post = pipe->header_sign ? SEC_TRAILER : 0;
+                uint8_t *token;
+
+                put16(p + 10, (uint16_t)token_len);
+                token = put_sec_trailer(pipe, p + hdr + len + pad,
+                                        (uint8_t)pad);
+                if (dcerpc_gss_protect(pipe->gss, pipe->auth_level ==
+                                       DCERPC_AUTH_LEVEL_PRIVACY,
+                                       p + hdr - pre, pre, len + pad, post,
+                                       token, token_len)) {
+                        srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR,
+                                "could not protect the reply: %s",
+                                dcerpc_gss_error(pipe->gss));
+                        /* it is not to be sent like this */
+                        pipe->out_len -= total;
+                        return -1;
+                }
+        }
+#endif
+        return 0;
+}
+
+static int
+queue_fault(struct dcerpc_server_pipe *pipe, uint32_t call_id,
+            uint16_t context_id, uint32_t status)
+{
+        uint8_t data[8] = { 0 };        /* status, reserved */
+
+        put32(data, status);
+        return queue_pdu(pipe, PTYPE_FAULT, PFC_FIRST_FRAG | PFC_LAST_FRAG,
+                         call_id, context_id, 0, data, sizeof(data));
+}
+
+/*
  * A RESPONSE in fragments of at most the negotiated size; the stub data
- * of all but the last is a multiple of 8.
+ * of all but the last is a multiple of 8, or AUTH_PAD_ALIGN if it is
+ * protected.
  */
 static int
 queue_response(struct dcerpc_server_pipe *pipe, uint32_t call_id,
@@ -670,10 +796,22 @@ queue_response(struct dcerpc_server_pipe *pipe, uint32_t call_id,
         size_t max_stub = (max_xmit - COMMON_HDR - RESPONSE_HDR) & ~(size_t)7;
         size_t off = 0;
 
+        if (pipe->auth == AUTH_DONE) {
+                size_t overhead = COMMON_HDR + RESPONSE_HDR + SEC_TRAILER +
+                        auth_token_len(pipe);
+
+                if (max_xmit < overhead + AUTH_PAD_ALIGN) {
+                        srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR,
+                                "fragments of %zu bytes have no room for "
+                                "an auth trailer", max_xmit);
+                        return -1;
+                }
+                max_stub = (max_xmit - overhead) &
+                        ~(size_t)(AUTH_PAD_ALIGN - 1);
+        }
         do {
                 size_t chunk = stub_len - off;
                 uint8_t pfc = 0;
-                uint8_t *p;
 
                 if (chunk > max_stub) {
                         chunk = max_stub;
@@ -684,18 +822,10 @@ queue_response(struct dcerpc_server_pipe *pipe, uint32_t call_id,
                 if (off + chunk == stub_len) {
                         pfc |= PFC_LAST_FRAG;
                 }
-                p = out_reserve(pipe, COMMON_HDR + RESPONSE_HDR + chunk);
-                if (p == NULL) {
+                if (queue_pdu(pipe, PTYPE_RESPONSE, pfc, call_id, context_id,
+                              (uint32_t)(stub_len - off), stub + off,
+                              chunk)) {
                         return -1;
-                }
-                put_common(p, PTYPE_RESPONSE, pfc,
-                           (uint16_t)(COMMON_HDR + RESPONSE_HDR + chunk),
-                           call_id);
-                put32(p + 16, (uint32_t)(stub_len - off));
-                put16(p + 20, context_id);
-                if (chunk) {
-                        memcpy(p + COMMON_HDR + RESPONSE_HDR, stub + off,
-                               chunk);
                 }
                 off += chunk;
         } while (off < stub_len);
@@ -738,6 +868,152 @@ add_context(struct dcerpc_server_pipe *pipe, uint16_t id,
         c->iface = iface;
         c->ndr64 = ndr64;
         return 0;
+}
+
+#ifdef HAVE_GSSAPI
+static int
+queue_bind_nak(struct dcerpc_server_pipe *pipe, uint32_t call_id,
+               uint16_t reason)
+{
+        uint8_t *p = out_reserve(pipe, 24);
+
+        if (p == NULL) {
+                return -1;
+        }
+        put_common(p, PTYPE_BIND_NAK, PFC_FIRST_FRAG | PFC_LAST_FRAG, 24,
+                   call_id);
+        put16(p + 16, reason);
+        p[18] = 1;                      /* one version supported: 5.0 */
+        p[19] = 5;
+        return 0;
+}
+
+/* A token from the client. *out, if not NULL, is the answer. */
+static int
+auth_step(struct dcerpc_server_pipe *pipe, const uint8_t *token, size_t len,
+          uint8_t **out, size_t *out_len)
+{
+        int rc = dcerpc_gss_accept(pipe->gss, pipe->auth_level ==
+                                   DCERPC_AUTH_LEVEL_PRIVACY, token, len,
+                                   out, out_len);
+
+        if (rc < 0) {
+                pipe->auth = AUTH_FAILED;
+                srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR, "%s",
+                        dcerpc_gss_error(pipe->gss));
+        } else {
+                pipe->auth = rc ? AUTH_STARTED : AUTH_DONE;
+        }
+        return rc;
+}
+
+/*
+ * The authentication a BIND asks for. *len is set to where its body ends.
+ * *token is the answer to send, if any. If the BIND is to be rejected *nak
+ * is set to the reason. Returns -1 if the client can not go on.
+ */
+static int
+bind_auth(struct dcerpc_server_pipe *pipe, const uint8_t *pdu, size_t *len,
+          int le, int alter, int *nak, uint8_t **token, size_t *token_len)
+{
+        uint16_t auth_len = get16(pdu + 10, le);
+        size_t t;
+
+        /* Who the client is does not change during a connection */
+        if ((!alter && (pipe->ncontexts || pipe->auth != AUTH_NONE)) ||
+            (alter && auth_len)) {
+                srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR,
+                        "BIND: already bound");
+                return -1;
+        }
+        if (auth_len == 0) {
+                return 0;
+        }
+        if (COMMON_HDR + 12 + SEC_TRAILER + (size_t)auth_len > *len) {
+                srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR,
+                        "BIND: bad auth trailer");
+                return -1;
+        }
+        t = *len - auth_len - SEC_TRAILER;
+        *len = t;
+        if (pdu[t] != DCERPC_AUTH_TYPE_KERBEROS ||
+            (pdu[t + 1] != DCERPC_AUTH_LEVEL_INTEGRITY &&
+             pdu[t + 1] != DCERPC_AUTH_LEVEL_PRIVACY)) {
+                srv_log(pipe->srv, DCERPC_SERVER_LOG_INFO,
+                        "BIND: auth type %u level %u is not supported",
+                        pdu[t], pdu[t + 1]);
+                *nak = NAK_AUTH_TYPE_NOT_RECOGNIZED;
+                return 0;
+        }
+        pipe->gss = dcerpc_gss_create();
+        if (pipe->gss == NULL) {
+                return -1;
+        }
+        pipe->auth_level = pdu[t + 1];
+        pipe->auth_context_id = get32(pdu + t + 4, le);
+        pipe->header_sign = (pdu[3] & PFC_SUPPORT_HEADER_SIGN) != 0;
+        if (auth_step(pipe, pdu + t + SEC_TRAILER, auth_len, token,
+                      token_len) < 0) {
+                *nak = NAK_INVALID_CHECKSUM;
+        }
+        return 0;
+}
+
+/*
+ * The client's last token. There is no answer to an AUTH3: if it is bad
+ * the requests that follow are faulted.
+ */
+static void
+process_auth3(struct dcerpc_server_pipe *pipe, const uint8_t *pdu, size_t len,
+              int le)
+{
+        uint16_t auth_len = get16(pdu + 10, le);
+        uint8_t *out = NULL;
+        size_t out_len = 0;
+        size_t t;
+
+        if (pipe->auth != AUTH_STARTED) {
+                return;
+        }
+        t = len - auth_len - SEC_TRAILER;
+        if (auth_len == 0 ||
+            COMMON_HDR + SEC_TRAILER + (size_t)auth_len > len ||
+            pdu[t] != DCERPC_AUTH_TYPE_KERBEROS ||
+            pdu[t + 1] != pipe->auth_level ||
+            get32(pdu + t + 4, le) != pipe->auth_context_id) {
+                srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR,
+                        "AUTH3: bad auth trailer");
+                pipe->auth = AUTH_FAILED;
+                return;
+        }
+        if (auth_step(pipe, pdu + t + SEC_TRAILER, auth_len, &out,
+                      &out_len) > 0) {
+                pipe->auth = AUTH_FAILED;
+        }
+        free(out);
+}
+#endif /* HAVE_GSSAPI */
+
+const char *
+dcerpc_server_pipe_get_principal(struct dcerpc_server_pipe *pipe _U_)
+{
+#ifdef HAVE_GSSAPI
+        if (pipe->auth == AUTH_DONE) {
+                return dcerpc_gss_principal(pipe->gss);
+        }
+#endif
+        return NULL;
+}
+
+const char *
+dcerpc_server_pipe_get_local_user(struct dcerpc_server_pipe *pipe _U_)
+{
+#ifdef HAVE_GSSAPI
+        if (pipe->auth == AUTH_DONE) {
+                return dcerpc_gss_local_user(pipe->gss);
+        }
+#endif
+        return NULL;
 }
 
 /* What one presentation context of a BIND offers */
@@ -885,6 +1161,8 @@ process_bind(struct dcerpc_server_pipe *pipe, const uint8_t *pdu, size_t len,
         size_t pos, o, sec_len;
         char sec_addr[128];
         struct ctx_offer *offers;
+        uint8_t *token = NULL;
+        size_t token_len = 0, auth_size = 0;
         uint8_t *p;
         int i;
 
@@ -910,6 +1188,22 @@ process_bind(struct dcerpc_server_pipe *pipe, const uint8_t *pdu, size_t len,
         }
         assoc = get32(pdu + COMMON_HDR + 4, le);
         n_ctx = pdu[COMMON_HDR + 8];
+#ifdef HAVE_GSSAPI
+        if (pipe->srv->kerberos) {
+                int nak = 0;
+
+                if (bind_auth(pipe, pdu, &len, le, alter, &nak, &token,
+                              &token_len)) {
+                        return -1;
+                }
+                if (nak) {
+                        return queue_bind_nak(pipe, call_id, (uint16_t)nak);
+                }
+                if (token) {
+                        auth_size = SEC_TRAILER + token_len;
+                }
+        }
+#endif
         /*
          * Each context takes at least 24 bytes of the PDU and gets a
          * 24-byte result: do not answer for contexts that can not be
@@ -937,10 +1231,13 @@ process_bind(struct dcerpc_server_pipe *pipe, const uint8_t *pdu, size_t len,
         o = (o + 3) & ~(size_t)3;
         offers = calloc(n_ctx ? n_ctx : 1, sizeof(*offers));
         if (offers == NULL) {
+                free(token);
                 return -1;
         }
-        p = out_reserve(pipe, o + 4 + 24 * (size_t)n_ctx);
+        p = o + 4 + 24 * (size_t)n_ctx + auth_size > MAX_FRAG ? NULL :
+                out_reserve(pipe, o + 4 + 24 * (size_t)n_ctx + auth_size);
         if (p == NULL) {
+                free(token);
                 free(offers);
                 return -1;
         }
@@ -949,7 +1246,17 @@ process_bind(struct dcerpc_server_pipe *pipe, const uint8_t *pdu, size_t len,
         }
         put_common(p, alter ? PTYPE_ALTER_CONTEXT_RESP : PTYPE_BIND_ACK,
                    PFC_FIRST_FRAG | PFC_LAST_FRAG,
-                   (uint16_t)(o + 4 + 24 * n_ctx), call_id);
+                   (uint16_t)(o + 4 + 24 * n_ctx + auth_size), call_id);
+        if (token) {
+                /* no padding: the results end on a multiple of 4 */
+                if (pipe->header_sign) {
+                        p[3] |= PFC_SUPPORT_HEADER_SIGN;
+                }
+                put16(p + 10, (uint16_t)token_len);
+                memcpy(put_sec_trailer(pipe, p + o + 4 + 24 * n_ctx, 0),
+                       token, token_len);
+                free(token);
+        }
         put16(p + COMMON_HDR, pipe->max_xmit ? pipe->max_xmit : max_xmit);
         put16(p + COMMON_HDR + 2, max_recv);
         put32(p + COMMON_HDR + 4, assoc ? assoc : ASSOC_GROUP);
@@ -1312,9 +1619,51 @@ dispatch(struct dcerpc_server_pipe *pipe, uint32_t call_id,
         return 0;
 }
 
+#ifdef HAVE_GSSAPI
+/*
+ * A fragment of a request of a client that has authenticated: check its
+ * auth trailer, and unseal the stub in place. The stub follows the first
+ * hdr bytes.
+ */
+static int
+check_request(struct dcerpc_server_pipe *pipe, uint8_t *pdu, size_t hdr,
+              size_t len, int le)
+{
+        uint16_t auth_len = get16(pdu + 10, le);
+        size_t pre = pipe->header_sign ? hdr : 0;
+        size_t post = pipe->header_sign ? SEC_TRAILER : 0;
+        size_t t;
+
+        if (auth_len == 0 || hdr + SEC_TRAILER + auth_len > len) {
+                srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR,
+                        "REQUEST without an auth trailer from a client that "
+                        "has authenticated");
+                return -1;
+        }
+        t = len - auth_len - SEC_TRAILER;
+        if (pdu[t] != DCERPC_AUTH_TYPE_KERBEROS ||
+            pdu[t + 1] != pipe->auth_level ||
+            get32(pdu + t + 4, le) != pipe->auth_context_id) {
+                srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR,
+                        "REQUEST: auth type %u level %u is not what was "
+                        "negotiated", pdu[t], pdu[t + 1]);
+                return -1;
+        }
+        if (dcerpc_gss_unprotect(pipe->gss, pipe->auth_level ==
+                                 DCERPC_AUTH_LEVEL_PRIVACY, pdu + hdr - pre,
+                                 pre, t - hdr, post, pdu + t + SEC_TRAILER,
+                                 auth_len)) {
+                srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR, "REQUEST: %s",
+                        dcerpc_gss_error(pipe->gss));
+                return -1;
+        }
+        return 0;
+}
+#endif
+
 /* One REQUEST fragment; the stub is dispatched at PFC_LAST_FRAG */
 static int
-process_request(struct dcerpc_server_pipe *pipe, const uint8_t *pdu,
+process_request(struct dcerpc_server_pipe *pipe, uint8_t *pdu,
                 size_t len, int le)
 {
         uint8_t pfc = pdu[3];
@@ -1345,6 +1694,20 @@ process_request(struct dcerpc_server_pipe *pipe, const uint8_t *pdu,
                                            DCERPC_FAULT_PROTO_ERROR);
                 }
         }
+        if (pipe->auth == AUTH_STARTED || pipe->auth == AUTH_FAILED) {
+                srv_log(pipe->srv, DCERPC_SERVER_LOG_ERROR,
+                        "REQUEST: call %u: the client has not "
+                        "authenticated", call_id);
+                return queue_fault(pipe, call_id, context_id,
+                                   DCERPC_FAULT_ACCESS_DENIED);
+        }
+#ifdef HAVE_GSSAPI
+        if (pipe->auth == AUTH_DONE &&
+            check_request(pipe, pdu, hdr, len, le)) {
+                /* tampered with, or out of sequence: nothing can follow */
+                return -1;
+        }
+#endif
         if (auth_len) {
                 /* drop the sec_trailer, the auth value and the padding */
                 if (len < hdr + 8 + (size_t)auth_len ||
@@ -1426,12 +1789,22 @@ process_request(struct dcerpc_server_pipe *pipe, const uint8_t *pdu,
         pipe->req_stub = NULL;
         stub_len = pipe->req_stub_len;
         pipe->req_stub_len = 0;
+        if (pipe->srv->authorize_fn) {
+                uint32_t status;
+
+                status = pipe->srv->authorize_fn(pipe,
+                                pipe->srv->authorize_private);
+                if (status) {
+                        free(ns);
+                        return queue_fault(pipe, call_id, context_id, status);
+                }
+        }
         return dispatch(pipe, call_id, ctx, pipe->req_opnum,
                         pipe->req_little_endian, ns, stub_len);
 }
 
 static int
-process_pdu(struct dcerpc_server_pipe *pipe, const uint8_t *pdu, size_t len)
+process_pdu(struct dcerpc_server_pipe *pipe, uint8_t *pdu, size_t len)
 {
         int le = (pdu[4] & DREP_LITTLE_ENDIAN) != 0;
 
@@ -1442,6 +1815,10 @@ process_pdu(struct dcerpc_server_pipe *pipe, const uint8_t *pdu, size_t len)
         case PTYPE_REQUEST:
                 return process_request(pipe, pdu, len, le);
         case PTYPE_AUTH3:
+#ifdef HAVE_GSSAPI
+                process_auth3(pipe, pdu, len, le);
+#endif
+                return 0;
         case PTYPE_CO_CANCEL:
         case PTYPE_ORPHANED:
                 return 0;
@@ -1470,7 +1847,7 @@ dcerpc_server_pipe_write(struct dcerpc_server_pipe *pipe, const uint8_t *buf,
         }
 
         while (pipe->in_len - pos >= COMMON_HDR) {
-                const uint8_t *pdu = pipe->in_buf + pos;
+                uint8_t *pdu = pipe->in_buf + pos;
                 uint16_t frag_len = get16(pdu + 8,
                                           pdu[4] & DREP_LITTLE_ENDIAN);
 

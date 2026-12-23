@@ -5,9 +5,9 @@
 check_PROGRAMS = wkssvc-coder-test srvsvc-coder-test winreg-coder-test \
 	lsa-coder-test samr-coder-test dssetup-coder-test netlogon-coder-test epm-coder-test \
 	codertest-coder-test server-test schannel-test tcp-test
-# gss-rpc-test provides the gss_*() calls libdcerpc makes
+# gss-rpc-test and gss-server-test provide the gss_*() calls libdcerpc makes
 if HAVE_GSSAPI
-check_PROGRAMS += gss-rpc-test
+check_PROGRAMS += gss-rpc-test gss-server-test
 endif
 # schannel-rpc-test plays the server over a fake transport: it provides
 # the smb2_cmd_*_async() calls, so it needs the libsmb2 transport, and
@@ -33,6 +33,9 @@ tcp_test_SOURCES = tcp-test.c
 gss_rpc_test_SOURCES = gss-rpc-test.c
 gss_rpc_test_LDADD = $(LDADD) $(GSSAPI_LIBS)
 gss_rpc_test_LDFLAGS = -Wl,--allow-multiple-definition
+gss_server_test_SOURCES = gss-server-test.c
+gss_server_test_LDADD = $(LDADD) $(GSSAPI_LIBS)
+gss_server_test_LDFLAGS = -Wl,--allow-multiple-definition
 schannel_rpc_test_SOURCES = schannel-rpc-test.c schannel-rpc-vectors.h
 schannel_rpc_test_LDFLAGS = -Wl,--allow-multiple-definition
 mux_test_SOURCES = mux-test.c

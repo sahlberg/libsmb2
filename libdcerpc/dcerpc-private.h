@@ -239,6 +239,15 @@ int dcerpc_gss_init(struct dcerpc_gss *gss, const char *principal,
                     const char *password, const char *target, int seal);
 int dcerpc_gss_step(struct dcerpc_gss *gss, const uint8_t *in, size_t in_len,
                     uint8_t **out, size_t *out_len);
+/* The server's side of dcerpc_gss_step(), with the default keytab */
+int dcerpc_gss_accept(struct dcerpc_gss *gss, int seal, const uint8_t *in,
+                      size_t in_len, uint8_t **out, size_t *out_len);
+/*
+ * Who the client is, once dcerpc_gss_accept() has returned 0: the
+ * principal, and the local user it is, NULL if there is none.
+ */
+const char *dcerpc_gss_principal(const struct dcerpc_gss *gss);
+const char *dcerpc_gss_local_user(const struct dcerpc_gss *gss);
 size_t dcerpc_gss_token_len(struct dcerpc_gss *gss, int seal, size_t len);
 int dcerpc_gss_protect(struct dcerpc_gss *gss, int seal, uint8_t *msg,
                        size_t pre, size_t data, size_t post,
