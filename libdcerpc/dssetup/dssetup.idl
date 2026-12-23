@@ -10,7 +10,7 @@
   uuid(3919286a-b10c-11d0-9ba8-00c04fd92ef5),
   version(0.0),
   helpstring("Directory Services Setup"),
-  endpoint("ncacn_np:[\\pipe\\lsarpc]"),
+  endpoint("ncacn_np:[\\pipe\\lsarpc]", "ncacn_ip_tcp:"),
   pointer_default(unique)
 ]
 interface dssetup

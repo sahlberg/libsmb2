@@ -8,7 +8,7 @@
   uuid(338cd001-2244-31f1-aaaa-900038001003),
   version(1.0),
   helpstring("Windows Remote Registry"),
-  endpoint("ncacn_np:[\\pipe\\winreg]"),
+  endpoint("ncacn_np:[\\pipe\\winreg]", "ncacn_ip_tcp:"),
   pointer_default(unique)
 ]
 interface winreg

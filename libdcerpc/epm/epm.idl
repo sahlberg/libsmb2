@@ -16,7 +16,7 @@
   uuid(e1af8308-5d1f-11c9-91a4-08002b14a0fa),
   version(3.0),
   helpstring("Endpoint Mapper"),
-  endpoint("ncacn_np:[\\pipe\\epmapper]"),
+  endpoint("ncacn_np:[\\pipe\\epmapper]", "ncacn_ip_tcp:[135]"),
   pointer_default(unique)
 ]
 interface epm

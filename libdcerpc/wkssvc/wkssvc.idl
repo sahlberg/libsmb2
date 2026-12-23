@@ -4,7 +4,7 @@
   uuid(6bffd098-a112-3610-9833-46c3f87e345a),
   version(1.0),
   helpstring("Workstation Service"),
-  endpoint("ncacn_np:[\\pipe\\wkssvc]"),
+  endpoint("ncacn_np:[\\pipe\\wkssvc]", "ncacn_ip_tcp:"),
   pointer_default(unique)
 ]
 interface wkssvc

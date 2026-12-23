@@ -15,7 +15,7 @@
   uuid(d5d385d6-90b4-421b-89fb-5a08ca755dee),
   version(1.0),
   helpstring("A * X plus Y"),
-  endpoint("ncacn_np:[\\pipe\\axpy]"),
+  endpoint("ncacn_np:[\\pipe\\axpy]", "ncacn_ip_tcp:"),
   pointer_default(unique)
 ]
 interface axpy

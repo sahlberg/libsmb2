@@ -11,7 +11,7 @@
   uuid(12345678-1234-abcd-ef00-01234567cffb),
   version(1.0),
   helpstring("Netlogon"),
-  endpoint("ncacn_np:[\\pipe\\netlogon]"),
+  endpoint("ncacn_np:[\\pipe\\netlogon]", "ncacn_ip_tcp:"),
   pointer_default(unique)
 ]
 interface netlogon
