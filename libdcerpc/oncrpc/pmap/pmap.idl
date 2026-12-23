@@ -89,6 +89,20 @@ typedef struct rp__list {
 	[opnum(0)]
 	void NULL(void);
 
+	/* Register a program. result is a boolean. */
+	[opnum(1)]
+	void SET(
+		[in,ref] rpcb *rpcb,
+		[out,ref] uint32_t *result
+	);
+
+	/* Remove a registration, for r_netid "" that of all transports */
+	[opnum(2)]
+	void UNSET(
+		[in,ref] rpcb *rpcb,
+		[out,ref] uint32_t *result
+	);
+
 	/*
 	 * The universal address of program r_prog version r_vers on
 	 * transport r_netid, or "" if it is not registered.
@@ -136,6 +150,20 @@ typedef struct rp__list {
 
 	[opnum(0)]
 	void NULL(void);
+
+	/* Register a program. result is a boolean. */
+	[opnum(1)]
+	void SET(
+		[in,ref] rpcb *rpcb,
+		[out,ref] uint32_t *result
+	);
+
+	/* Remove a registration, for r_netid "" that of all transports */
+	[opnum(2)]
+	void UNSET(
+		[in,ref] rpcb *rpcb,
+		[out,ref] uint32_t *result
+	);
 
 	/*
 	 * The universal address of program r_prog version r_vers on
