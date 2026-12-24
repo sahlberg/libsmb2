@@ -103,8 +103,9 @@ smb2_encode_encryption_context(struct smb2_context *smb2, struct smb2_pdu *pdu, 
                 ciphers[n++] = smb2->cypher;
         } else {
 #ifdef HAVE_OPENSSL
-                ciphers[n++] = SMB2_ENCRYPTION_AES_256_GCM;
+                /* in order of preference */
                 ciphers[n++] = SMB2_ENCRYPTION_AES_128_GCM;
+                ciphers[n++] = SMB2_ENCRYPTION_AES_256_GCM;
 #endif
                 ciphers[n++] = SMB2_ENCRYPTION_AES_128_CCM;
         }
