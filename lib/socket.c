@@ -394,6 +394,10 @@ smb2_write_to_socket(struct smb2_context *smb2)
                                  */
                                 pdu->next_compound = NULL;
 
+                                /* Sent, and never sent again */
+                                free(pdu->crypt);
+                                pdu->crypt = NULL;
+
                                 if (!smb2_is_server(smb2)) {
                                         smb2->credits -= smb2_get_real_credit_charge_for_one_pdu(smb2, &pdu->header);
                                         if (pdu->header.command == SMB2_CANCEL) {
