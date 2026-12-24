@@ -278,6 +278,22 @@ smb2_peer_closed(int err)
         return 0;
 }
 
+/* writev(), without the SIGPIPE when the server has closed the connection */
+static ssize_t
+smb2_socket_writev(t_socket fd, struct iovec *iov, int niov)
+{
+#if defined(__linux__) && defined(MSG_NOSIGNAL)
+        struct msghdr msg;
+
+        memset(&msg, 0, sizeof(msg));
+        msg.msg_iov = iov;
+        msg.msg_iovlen = niov;
+        return sendmsg(fd, &msg, MSG_NOSIGNAL);
+#else
+        return writev(fd, iov, niov);
+#endif
+}
+
 int
 smb2_write_to_socket(struct smb2_context *smb2)
 {
@@ -363,7 +379,7 @@ smb2_write_to_socket(struct smb2_context *smb2)
                         count = smb2_rdma_writev(smb2, tmpiov, niov);
                 } else
 #endif
-                count = writev(smb2->fd, tmpiov, niov);
+                count = smb2_socket_writev(smb2->fd, tmpiov, niov);
 
                 if (count == -1) {
                         if (errno == EAGAIN || errno == EWOULDBLOCK) {
@@ -1724,6 +1740,16 @@ set_nonblocking(t_socket fd)
 #endif
 }
 
+static void
+set_nosigpipe(t_socket fd _U_)
+{
+#ifdef SO_NOSIGPIPE
+        int const yes = 1;
+
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, (const void*)&yes, sizeof yes);
+#endif
+}
+
 static int
 set_tcp_sockopt(t_socket sockfd, int optname, int value)
 {
@@ -1820,6 +1846,7 @@ connect_async_ai(struct smb2_context *smb2, const struct addrinfo *ai,
 #endif
 
         set_nonblocking(fd);
+        set_nosigpipe(fd);
 #ifdef HAVE_LIBQUIC
         if (!smb2->quic)
 #endif
@@ -2099,6 +2126,7 @@ smb2_bind_and_listen(const uint16_t port, const int max_connections, int *out_fd
         }
 
         set_nonblocking(fd);
+        set_nosigpipe(fd);
         set_tcp_sockopt(fd, TCP_NODELAY, 1);
 
 #if defined(SO_REUSEADDR) && !defined(_WIN32) && !defined(_MSC_VER)
@@ -2179,6 +2207,7 @@ int smb2_accept_connection_async(const int fd, const int to_msec, smb2_accepted_
 #endif
                 if (SMB2_VALID_SOCKET(clientfd)) {
                         set_nonblocking(clientfd);
+                        set_nosigpipe(clientfd);
                         set_tcp_sockopt(clientfd, TCP_NODELAY, 1);
 #if 0 == CONFIGURE_OPTION_TCP_LINGER
                         setsockopt(clientfd, SOL_SOCKET, SO_REUSEADDR, (const void*)&yes, sizeof yes);
