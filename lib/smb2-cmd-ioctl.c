@@ -420,6 +420,7 @@ smb2_process_ioctl_variable(struct smb2_context *smb2,
                         smb2_set_error(smb2, "could not decode reparse "
                                        "data buffer. %s",
                                        smb2_get_error(smb2));
+                        smb2_free_data(smb2, ptr);
                         return -1;
                 }
                 break;
