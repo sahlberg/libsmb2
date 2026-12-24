@@ -711,6 +711,19 @@ int smb2_set_tree_id_for_pdu(struct smb2_context *smb2, struct smb2_pdu *pdu, ui
 int smb2_get_session_id(struct smb2_context *smb2, uint64_t *session_id);
 
 /*
+ * Name the session of a lost connection that the next connect replaces.
+ * The server closes that session, and the files it still has open, if it
+ * belongs to the same user. The default is 0, for none, and it is 0 again
+ * once a server has granted the new session.
+ *
+ * session_id is what smb2_get_session_id() returned while the lost
+ * connection was up: it is 0 once the context is closed. Never pass the id
+ * of a session that is still in use.
+ */
+void smb2_set_previous_session_id(struct smb2_context *smb2,
+                                  uint64_t session_id);
+
+/*
  * This function returns a description of the last encountered error.
  */
 const char *smb2_get_error(struct smb2_context *smb2);

@@ -268,6 +268,12 @@ int smb2_get_session_id(struct smb2_context* smb2, uint64_t *session_id)
         return 0;
 }
 
+void
+smb2_set_previous_session_id(struct smb2_context *smb2, uint64_t session_id)
+{
+        smb2->previous_session_id = session_id;
+}
+
 int
 smb2_connect_tree_id(struct smb2_context *smb2, uint32_t tree_id)
 {

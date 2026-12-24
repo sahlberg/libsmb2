@@ -1080,6 +1080,7 @@ session_setup_cb(struct smb2_context *smb2, int status,
                 free_c_data(smb2, c_data);
                 return;
         }
+        smb2->previous_session_id = 0;
 
         if (smb2->seal_requested != SMB2_SEAL_NONE &&
             (rep->session_flags & SMB2_SESSION_FLAG_IS_ENCRYPT_DATA)) {
@@ -1268,6 +1269,7 @@ send_session_setup_request(struct smb2_context *smb2,
         /* Session setup request. */
         memset(&req, 0, sizeof(struct smb2_session_setup_request));
         req.security_mode = (uint8_t)smb2_request_security_mode(smb2);
+        req.previous_session_id = smb2->previous_session_id;
 
         if (smb2->sec == SMB2_SEC_NTLMSSP) {
                 if (ntlmssp_generate_blob(NULL, smb2, time(NULL), c_data->auth_data,
