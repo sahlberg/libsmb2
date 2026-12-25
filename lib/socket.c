@@ -2040,6 +2040,9 @@ smb2_connect_async(struct smb2_context *smb2, const char *server,
 #endif
         }
 
+        /* What a connect that failed has left */
+        smb2_close_connecting_fds(smb2);
+
         /* is it a hostname ? */
         err = getaddrinfo(host, port, NULL, &smb2->addrinfos);
         if (err != 0) {
