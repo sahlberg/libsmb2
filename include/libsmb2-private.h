@@ -510,6 +510,7 @@ void smb2_set_nterror(struct smb2_context *smb2, int nterror,
                     const char *error_string, ...);
 
 void smb2_close_connecting_fds(struct smb2_context *smb2);
+int smb2_reply_has_output(uint32_t status, const void *command_data);
 
 #ifdef HAVE_LIBQUIC
 #ifndef IPPROTO_QUIC

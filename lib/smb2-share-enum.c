@@ -739,6 +739,9 @@ share_enum_request_cb(struct smb2_context *smb2, int status,
                 status = SMB2_STATUS_SUCCESS;
         }
         if (status != SMB2_STATUS_SUCCESS) {
+                if (smb2_reply_has_output(status, rep)) {
+                        smb2_free_data(smb2, rep->output);
+                }
                 smb2_set_error(smb2, "srvsvc NetrShareEnum failed: %s",
                                nterror_to_str(status));
                 share_enum_fail(se, status, -nterror_to_errno(status));
@@ -860,6 +863,9 @@ share_enum_bind_cb(struct smb2_context *smb2, int status,
         int be, rc;
 
         if (status != SMB2_STATUS_SUCCESS) {
+                if (smb2_reply_has_output(status, rep)) {
+                        smb2_free_data(smb2, rep->output);
+                }
                 smb2_set_error(smb2, "srvsvc BIND failed: %s",
                                nterror_to_str(status));
                 share_enum_fail(se, status, -nterror_to_errno(status));
