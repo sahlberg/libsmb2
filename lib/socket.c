@@ -1552,6 +1552,13 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
                 int err = 0;
                 socklen_t err_size = sizeof(err);
 
+                /* Replies that arrived before the error, as for POLLHUP */
+                if (revents & POLLIN && SMB2_VALID_SOCKET(smb2->fd)) {
+                        if (smb2_read_from_socket(smb2) != 0) {
+                                ret = -1;
+                                goto out;
+                        }
+                }
                 if (!SMB2_VALID_SOCKET(smb2->fd) && smb2->next_addrinfo != NULL) {
                         /* Connecting fd failed, try to connect to the next addr */
                         smb2_close_connecting_fd(smb2, fd);
