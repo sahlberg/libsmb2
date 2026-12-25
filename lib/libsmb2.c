@@ -522,6 +522,22 @@ decode_dirents(struct smb2_context *smb2, struct smb2dir *dir,
         return 0;
 }
 
+/*
+ * A reply that is an error to us can still carry an output buffer to free:
+ * one with a warning status, or after a create that failed. It has none when
+ * command_data is a struct smb2_error_reply, see smb2_is_error_response().
+ */
+int
+smb2_reply_has_output(uint32_t status, const void *command_data)
+{
+        if (command_data == NULL || status == SMB2_STATUS_STOPPED_ON_SYMLINK) {
+                return 0;
+        }
+        return status == SMB2_STATUS_MORE_PROCESSING_REQUIRED ||
+                (status & SMB2_STATUS_SEVERITY_MASK) !=
+                SMB2_STATUS_SEVERITY_ERROR;
+}
+
 static void
 od_close_cb(struct smb2_context *smb2, int status,
          void *command_data, void *private_data)
@@ -2837,22 +2853,6 @@ stat_unref(struct smb2_context *smb2, struct stat_cb_data *stat_data)
 }
 
 /*
- * A reply that is an error to us can still carry an output buffer to free:
- * one with a warning status, or after a create that failed. It has none when
- * command_data is a struct smb2_error_reply, see smb2_is_error_response().
- */
-static int
-reply_has_output(uint32_t status, const void *command_data)
-{
-        if (command_data == NULL || status == SMB2_STATUS_STOPPED_ON_SYMLINK) {
-                return 0;
-        }
-        return status == SMB2_STATUS_MORE_PROCESSING_REQUIRED ||
-                (status & SMB2_STATUS_SEVERITY_MASK) !=
-                SMB2_STATUS_SEVERITY_ERROR;
-}
-
-/*
  * FILE_ALL_INFORMATION does not contain the reparse tag, so stat and
  * fstat also ask for FILE_ATTRIBUTE_TAG_INFORMATION and remember the tag
  * here. This query is compounded ahead of the FILE_ALL_INFORMATION one
@@ -2878,7 +2878,7 @@ stat_attribute_tag_cb(struct smb2_context *smb2, int status,
                         stat_data->reparse_tag = tag->reparse_tag;
                         smb2_free_data(smb2, tag);
                 }
-        } else if (reply_has_output(status, rep)) {
+        } else if (smb2_reply_has_output(status, rep)) {
                 smb2_free_data(smb2, rep->output_buffer);
         }
         stat_unref(smb2, stat_data);
@@ -2900,7 +2900,7 @@ fstat_cb_1(struct smb2_context *smb2, int status,
                 smb2_set_nterror(smb2, stat_data->status, "Query info failed with "
                                  "(0x%08x) %s", stat_data->status,
                                  nterror_to_str(stat_data->status));
-                if (reply_has_output(status, rep)) {
+                if (smb2_reply_has_output(status, rep)) {
                         smb2_free_data(smb2, rep->output_buffer);
                 }
                 stat_unref(smb2, stat_data);
@@ -3036,7 +3036,7 @@ getinfo_cb_2(struct smb2_context *smb2, int status,
                 stat_data->status = status;
         }
         if (stat_data->status != SMB2_STATUS_SUCCESS) {
-                if (reply_has_output(status, rep)) {
+                if (smb2_reply_has_output(status, rep)) {
                         smb2_free_data(smb2, rep->output_buffer);
                 }
                 stat_unref(smb2, stat_data);
@@ -4133,7 +4133,7 @@ readlink_cb_2(struct smb2_context *smb2, int status,
         }
         if (status == SMB2_STATUS_SUCCESS) {
                 cb_data->reparse = rep->output;
-        } else if (reply_has_output(status, rep)) {
+        } else if (smb2_reply_has_output(status, rep)) {
                 smb2_free_data(smb2, rep->output);
         }
         readlink_unref(smb2, cb_data);
@@ -4270,6 +4270,10 @@ smb2_ioctl_output_cb(struct smb2_context *smb2, int status,
                 if (rep != NULL) {
                         output = rep->output;
                 }
+        } else if (smb2_reply_has_output(status, command_data)) {
+                struct smb2_ioctl_reply *rep = command_data;
+
+                smb2_free_data(smb2, rep->output);
         }
 
         ioctl_data->cb(smb2, -nterror_to_errno(status), output,
