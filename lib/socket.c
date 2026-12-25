@@ -382,16 +382,22 @@ smb2_write_to_socket(struct smb2_context *smb2)
                 count = smb2_socket_writev(smb2->fd, tmpiov, niov);
 
                 if (count == -1) {
-                        if (errno == EAGAIN || errno == EWOULDBLOCK) {
+#if defined(_WIN32) || defined(_XBOX)
+                        int err = WSAGetLastError();
+                        if (err == WSAEINTR || err == WSAEWOULDBLOCK) {
+#else
+                        int err = errno;
+                        if (err == EAGAIN || err == EWOULDBLOCK) {
+#endif
                                 return 0;
                         }
-                        if (smb2_peer_closed(errno)) {
+                        if (smb2_peer_closed(err)) {
                                 smb2_set_error(smb2, "Write to socket failed, "
                                                "remote closed connection.");
                                 return -1;
                         }
                         smb2_set_error(smb2, "Error when writing to "
-                                       "socket :%d", errno);
+                                       "socket :%d", err);
                         return -1;
                 }
 
