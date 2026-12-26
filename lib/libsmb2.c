@@ -3784,9 +3784,10 @@ symlink_cb_1(struct smb2_context *smb2, int status,
 
 static void
 symlink_cb_2(struct smb2_context *smb2, int status,
-             void *command_data _U_, void *private_data)
+             void *command_data, void *private_data)
 {
         struct symlink_cb_data *cb_data = private_data;
+        struct smb2_ioctl_reply *rep = command_data;
 
         if (status != SMB2_STATUS_SUCCESS &&
             cb_data->status == SMB2_STATUS_SUCCESS) {
@@ -3795,6 +3796,9 @@ symlink_cb_2(struct smb2_context *smb2, int status,
         }
         if (cb_data->status == SMB2_STATUS_SUCCESS) {
                 cb_data->status = status;
+        }
+        if (smb2_reply_has_output(status, rep)) {
+                smb2_free_data(smb2, rep->output);
         }
         symlink_unref(smb2, cb_data);
 }
