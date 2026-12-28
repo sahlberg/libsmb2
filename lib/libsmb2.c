@@ -1173,6 +1173,7 @@ session_setup_cb(struct smb2_context *smb2, int status,
                         if (smb2_calc_signature(smb2, &smb2->in.iov[1].buf[48],
                                                 &smb2->in.iov[1],
                                                 smb2->in.niov - 1) < 0) {
+                                smb2_close_context(smb2);
                                 c_data->cb(smb2, -EINVAL, NULL, c_data->cb_data);
                                 free_c_data(smb2, c_data);
                                 return;
