@@ -2003,6 +2003,11 @@ _smb2_open_async_with_oplock_or_lease(struct smb2_context *smb2, const char *pat
         if (lease_state && lease_key) {
                 req.create_context_length = SMB2_CREATE_REQUEST_LEASE_SIZE + 24;
                 req.create_context = calloc(1, SMB2_CREATE_REQUEST_LEASE_SIZE + 24);
+                if (req.create_context == NULL) {
+                        smb2_set_error(smb2, "Failed to allocate lease context");
+                        free_smb2fh(smb2, fh);
+                        return NULL;
+                }
                 iov.buf = req.create_context;
                 iov.len = req.create_context_length;
                 smb2_set_uint32(&iov, 0, 0);    /* chain offset */
@@ -2017,13 +2022,13 @@ _smb2_open_async_with_oplock_or_lease(struct smb2_context *smb2, const char *pat
         }
 
         pdu = smb2_cmd_create_async(smb2, &req, open_cb, fh);
+        if (req.create_context && req.create_context_length) {
+                free(req.create_context);
+        }
         if (pdu == NULL) {
                 smb2_set_error(smb2, "Failed to create create command");
                 free_smb2fh(smb2, fh);
                 return NULL;
-        }
-        if (req.create_context && req.create_context_length) {
-                free(req.create_context);
         }
 
         if (caller_frees_pdu) {
