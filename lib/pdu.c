@@ -388,6 +388,16 @@ smb2_add_unrelated_compound_pdu(struct smb2_context *smb2,
 void
 smb2_free_pdu(struct smb2_context *smb2, struct smb2_pdu *pdu)
 {
+        /*
+         * Sent in part: the server would take whatever we send next for the
+         * rest of it. Send nothing more, and let smb2_service() fail.
+         */
+        if (smb2->outqueue == pdu && pdu->out.num_done &&
+            SMB2_VALID_SOCKET(smb2->fd)) {
+                smb2->send_broken = 1;
+                smb2_change_events(smb2, smb2->fd, smb2_which_events(smb2));
+        }
+
         SMB2_LIST_REMOVE(&smb2->outqueue, pdu);
         SMB2_LIST_REMOVE(&smb2->waitqueue, pdu);
 

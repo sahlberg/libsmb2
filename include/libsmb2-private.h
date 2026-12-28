@@ -265,6 +265,8 @@ struct smb2_context {
         uint8_t enc_keys_ready:1;
         /* server: the client's NEGOTIATE had an encryption context */
         uint8_t enc_cap_offered:1;
+        /* A request was freed when only a part of it was sent */
+        uint8_t send_broken:1;
         uint8_t signing_key[SMB2_KEY_SIZE];
         /* server: the request being answered was signed, so is the reply */
         int request_signed;
