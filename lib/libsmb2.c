@@ -248,6 +248,7 @@ smb2_close_context(struct smb2_context *smb2)
         }
         smb2_quic_reset(smb2);
         smb2_rdma_reset(smb2);
+        smb2_drop_late_creates(smb2);
 
         smb2->message_id = 0;
         smb2->credits = 0;
@@ -540,6 +541,33 @@ smb2_reply_has_output(uint32_t status, const void *command_data)
 }
 
 static void
+close_file_id_cb(struct smb2_context *smb2 _U_, int status _U_,
+                 void *command_data _U_, void *private_data _U_)
+{
+}
+
+/* Close a handle that the caller never got. Nobody waits for the reply. */
+void
+smb2_close_file_id(struct smb2_context *smb2, const smb2_file_id file_id,
+                   uint32_t tree_id)
+{
+        struct smb2_close_request req;
+        struct smb2_pdu *pdu;
+
+        /* The server closes it with the connection */
+        if (!SMB2_VALID_SOCKET(smb2->fd)) {
+                return;
+        }
+        memset(&req, 0, sizeof(struct smb2_close_request));
+        memcpy(req.file_id, file_id, SMB2_FD_SIZE);
+        pdu = smb2_cmd_close_async(smb2, &req, close_file_id_cb, NULL);
+        if (pdu) {
+                smb2_set_tree_id_for_pdu(smb2, pdu, tree_id);
+                smb2_queue_pdu(smb2, pdu);
+        }
+}
+
+static void
 od_close_cb(struct smb2_context *smb2, int status,
          void *command_data, void *private_data)
 {
@@ -746,6 +774,7 @@ _smb2_opendir_async(struct smb2_context *smb2, const char *path,
                 dir->cancel_free_cb = free_cb;
                 pdu->free_cb = opendir_cancelled;
         }
+        pdu->close_if_late = 1;
         pdu->caller_frees_pdu = caller_frees_pdu;
         smb2_queue_pdu(smb2, pdu);
         if (smb2->queue_rejected) {
@@ -1878,6 +1907,7 @@ open_retry(struct smb2_context *smb2, struct smb2fh *fh)
                 return -1;
         }
         smb2_set_tree_id_for_pdu(smb2, pdu, file_handle_tree_id(smb2, fh));
+        pdu->close_if_late = 1;
         smb2_queue_pdu(smb2, pdu);
         if (smb2->queue_rejected) {
                 return -1;
@@ -2033,6 +2063,7 @@ _smb2_open_async_with_oplock_or_lease(struct smb2_context *smb2, const char *pat
         }
         fh->has_open_tree_id = 1;
         fh->open_tree_id = pdu->header.sync.tree_id;
+        pdu->close_if_late = 1;
         pdu->caller_frees_pdu = caller_frees_pdu;
         smb2_queue_pdu(smb2, pdu);
         if (smb2->queue_rejected) {
