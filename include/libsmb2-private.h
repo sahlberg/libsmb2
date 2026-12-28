@@ -418,6 +418,9 @@ struct smb2_pdu {
         int unrelated_compound;
 
         int caller_frees_pdu;
+        /* A CREATE whose handle nobody else closes if the reply comes
+         * after the caller has given up on it */
+        int close_if_late;
         /*
          * Set for the negotiate and session setup pdus that take part in
          * the SMB3.1.1 preauth integrity hash. The hash has to be taken
@@ -512,6 +515,9 @@ void smb2_set_nterror(struct smb2_context *smb2, int nterror,
                     const char *error_string, ...);
 
 void smb2_close_connecting_fds(struct smb2_context *smb2);
+void smb2_close_file_id(struct smb2_context *smb2,
+                        const smb2_file_id file_id, uint32_t tree_id);
+void smb2_drop_late_creates(struct smb2_context *smb2);
 int smb2_reply_has_output(uint32_t status, const void *command_data);
 
 #ifdef HAVE_LIBQUIC

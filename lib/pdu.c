@@ -385,6 +385,58 @@ smb2_add_unrelated_compound_pdu(struct smb2_context *smb2,
         _smb2_add_compound_pdu(smb2, pdu, next_pdu, 0);
 }
 
+/* The late reply to an open that was cancelled or timed out */
+static void
+late_create_cb(struct smb2_context *smb2, int status,
+               void *command_data, void *private_data)
+{
+        struct smb2_create_reply *rep = command_data;
+
+        if (status == SMB2_STATUS_SUCCESS) {
+                smb2_close_file_id(smb2, rep->file_id,
+                                   (uint32_t)(uintptr_t)private_data);
+        }
+}
+
+/*
+ * The caller has given up on an open the server may still answer. Leave a
+ * pdu of our own on the waitqueue, to close the handle if it does.
+ */
+static void
+smb2_expect_late_create(struct smb2_context *smb2, struct smb2_pdu *pdu)
+{
+        struct smb2_pdu *late;
+        uint32_t tree_id = 0;
+
+        if (!pdu->close_if_late || !SMB2_VALID_SOCKET(smb2->fd)) {
+                return;
+        }
+        late = calloc(1, sizeof(struct smb2_pdu));
+        if (late == NULL) {
+                return;
+        }
+        /* As sent: an interim reply overwrites it in pdu->header */
+        smb2_get_uint32(&pdu->out.iov[0], 36, &tree_id);
+        late->header = pdu->header;
+        late->cb = late_create_cb;
+        late->cb_data = (void *)(uintptr_t)tree_id;
+        SMB2_LIST_ADD_END(&smb2->waitqueue, late);
+}
+
+/* The connection is closed, and the handles with it */
+void
+smb2_drop_late_creates(struct smb2_context *smb2)
+{
+        struct smb2_pdu *pdu, *next;
+
+        for (pdu = smb2->waitqueue; pdu; pdu = next) {
+                next = pdu->next;
+                if (pdu->cb == late_create_cb) {
+                        smb2_free_pdu(smb2, pdu);
+                }
+        }
+}
+
 void
 smb2_free_pdu(struct smb2_context *smb2, struct smb2_pdu *pdu)
 {
@@ -398,6 +450,10 @@ smb2_free_pdu(struct smb2_context *smb2, struct smb2_pdu *pdu)
                 smb2_change_events(smb2, smb2->fd, smb2_which_events(smb2));
         }
 
+        if (pdu->close_if_late &&
+            smb2_find_pdu(smb2, pdu->header.message_id) == pdu) {
+                smb2_expect_late_create(smb2, pdu);
+        }
         SMB2_LIST_REMOVE(&smb2->outqueue, pdu);
         SMB2_LIST_REMOVE(&smb2->waitqueue, pdu);
 
@@ -1334,6 +1390,7 @@ void smb2_timeout_pdus(struct smb2_context *smb2)
                 next = pdu->next;
                 if (pdu->timeout && pdu->timeout < t) {
                         SMB2_LIST_REMOVE(&smb2->waitqueue, pdu);
+                        smb2_expect_late_create(smb2, pdu);
                         if (pdu->cb) {
                                 pdu->cb(smb2, SMB2_STATUS_IO_TIMEOUT, NULL,
                                         pdu->cb_data);
@@ -1341,6 +1398,9 @@ void smb2_timeout_pdus(struct smb2_context *smb2)
                         if (!pdu->caller_frees_pdu) {
                                 smb2_free_pdu(smb2, pdu);
                         }
+                        /* The callback may have closed the connection,
+                         * and next may have gone with it */
+                        next = smb2->waitqueue;
                 }
                 pdu = next;
         }
