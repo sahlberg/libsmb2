@@ -567,6 +567,17 @@ smb2_close_file_id(struct smb2_context *smb2, const smb2_file_id file_id,
         }
 }
 
+/* The opendir failed with the directory open */
+static void
+opendir_failed(struct smb2_context *smb2, struct smb2dir *dir, int status)
+{
+        uint32_t tree_id = smb2_tree_id(smb2);
+
+        dir->cb(smb2, status, NULL, dir->cb_data);
+        smb2_close_file_id(smb2, dir->file_id, tree_id);
+        free_smb2dir(smb2, dir);
+}
+
 static void
 od_close_cb(struct smb2_context *smb2, int status,
          void *command_data, void *private_data)
@@ -607,8 +618,7 @@ query_cb(struct smb2_context *smb2, int status,
 
                 ret = decode_dirents(smb2, dir, &vec);
                 if (ret < 0) {
-                        dir->cb(smb2, ret, NULL, dir->cb_data);
-                        free_smb2dir(smb2, dir);
+                        opendir_failed(smb2, dir, ret);
                         return;
                 }
 
@@ -622,8 +632,7 @@ query_cb(struct smb2_context *smb2, int status,
 
                 pdu = smb2_cmd_query_directory_async(smb2, &req, query_cb, dir);
                 if (pdu == NULL) {
-                        dir->cb(smb2, -ENOMEM, NULL, dir->cb_data);
-                        free_smb2dir(smb2, dir);
+                        opendir_failed(smb2, dir, -ENOMEM);
                         return;
                 }
                 smb2_queue_pdu(smb2, pdu);
@@ -664,8 +673,7 @@ query_cb(struct smb2_context *smb2, int status,
         smb2_set_nterror(smb2, status, "Query directory failed with (0x%08x) %s. %s",
                        status, nterror_to_str(status),
                        smb2_get_error(smb2));
-        dir->cb(smb2, -nterror_to_errno(status), NULL, dir->cb_data);
-        free_smb2dir(smb2, dir);
+        opendir_failed(smb2, dir, -nterror_to_errno(status));
 }
 
 /* The caller freed the opendir pdu before its callback ran */
@@ -715,8 +723,7 @@ opendir_cb(struct smb2_context *smb2, int status,
         pdu = smb2_cmd_query_directory_async(smb2, &req, query_cb, dir);
         if (pdu == NULL) {
                 smb2_set_error(smb2, "Failed to create query command.");
-                dir->cb(smb2, -ENOMEM, NULL, dir->cb_data);
-                free_smb2dir(smb2, dir);
+                opendir_failed(smb2, dir, -ENOMEM);
                 return;
         }
         smb2_queue_pdu(smb2, pdu);
