@@ -1084,7 +1084,6 @@ const char *nterror_to_str(uint32_t status) {
 int nterror_to_errno(uint32_t status) {
         switch (status) {
         case SMB2_STATUS_SUCCESS:
-        case SMB2_STATUS_END_OF_FILE:
                 return 0;
         case SMB2_STATUS_PENDING:
                 return EAGAIN;
