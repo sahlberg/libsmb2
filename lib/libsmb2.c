@@ -3477,7 +3477,7 @@ new_name_cb_1(struct smb2_context *smb2, int status,
 static int
 smb2_new_name_async(struct smb2_context *smb2, const char *oldpath,
                     const char *newpath, uint8_t file_info_class,
-                    uint32_t desired_access,
+                    uint32_t desired_access, uint8_t replace_if_exist,
                     smb2_command_cb cb, void *cb_data)
 {
         struct new_name_cb_data *new_name_data;
@@ -3538,11 +3538,11 @@ smb2_new_name_async(struct smb2_context *smb2, const char *oldpath,
         si_req.additional_information = 0;
         memcpy(si_req.file_id, compound_file_id, SMB2_FD_SIZE);
         if (file_info_class == SMB2_FILE_LINK_INFORMATION) {
-                ln_info.replace_if_exist = 0;
+                ln_info.replace_if_exist = replace_if_exist;
                 ln_info.file_name = new_name_data->newpath;
                 si_req.input_data = &ln_info;
         } else {
-                rn_info.replace_if_exist = 0;
+                rn_info.replace_if_exist = replace_if_exist;
                 rn_info.file_name = new_name_data->newpath;
                 si_req.input_data = &rn_info;
         }
@@ -3583,15 +3583,29 @@ smb2_new_name_async(struct smb2_context *smb2, const char *oldpath,
 }
 
 int
-smb2_rename_async(struct smb2_context *smb2, const char *oldpath,
-                  const char *newpath, smb2_command_cb cb, void *cb_data)
+smb2_rename2_async(struct smb2_context *smb2, const char *oldpath,
+                   const char *newpath, uint32_t flags,
+                   smb2_command_cb cb, void *cb_data)
 {
+        if (flags & ~SMB2_RENAME_REPLACE_IF_EXISTS) {
+                smb2_set_error(smb2, "Unknown rename flags 0x%08x", flags);
+                return -EINVAL;
+        }
+
         return smb2_new_name_async(smb2, oldpath, newpath,
                                    SMB2_FILE_RENAME_INFORMATION,
                                    SMB2_GENERIC_READ |
                                    SMB2_FILE_READ_ATTRIBUTES |
                                    SMB2_DELETE,
+                                   !!(flags & SMB2_RENAME_REPLACE_IF_EXISTS),
                                    cb, cb_data);
+}
+
+int
+smb2_rename_async(struct smb2_context *smb2, const char *oldpath,
+                  const char *newpath, smb2_command_cb cb, void *cb_data)
+{
+        return smb2_rename2_async(smb2, oldpath, newpath, 0, cb, cb_data);
 }
 
 int
@@ -3602,7 +3616,7 @@ smb2_link_async(struct smb2_context *smb2, const char *oldpath,
          * access to the source file. */
         return smb2_new_name_async(smb2, oldpath, newpath,
                                    SMB2_FILE_LINK_INFORMATION,
-                                   SMB2_FILE_READ_ATTRIBUTES,
+                                   SMB2_FILE_READ_ATTRIBUTES, 0,
                                    cb, cb_data);
 }
 

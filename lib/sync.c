@@ -893,8 +893,8 @@ int smb2_stat(struct smb2_context *smb2, const char *path,
 	return rc;
 }
 
-int smb2_rename(struct smb2_context *smb2, const char *oldpath,
-                const char *newpath)
+int smb2_rename2(struct smb2_context *smb2, const char *oldpath,
+                 const char *newpath, uint32_t flags)
 {
         struct sync_cb_data *cb_data;
         int rc = 0;
@@ -905,8 +905,8 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
                 return -ENOMEM;
         }
 
-	rc = smb2_rename_async(smb2, oldpath, newpath,
-                               sync_generic_status_cb, cb_data);
+	rc = smb2_rename2_async(smb2, oldpath, newpath, flags,
+                                sync_generic_status_cb, cb_data);
         if (rc < 0) {
                 goto out;
 	}
@@ -925,6 +925,12 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
         free(cb_data);
 
 	return rc;
+}
+
+int smb2_rename(struct smb2_context *smb2, const char *oldpath,
+                const char *newpath)
+{
+        return smb2_rename2(smb2, oldpath, newpath, 0);
 }
 
 int smb2_symlink(struct smb2_context *smb2, const char *target,

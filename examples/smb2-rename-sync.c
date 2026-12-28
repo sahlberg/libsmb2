@@ -33,7 +33,8 @@ THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND 
 int usage(void)
 {
         fprintf(stderr, "Usage:\n"
-                "smb2-rename-sync <smb2-share-usr> <src-file> <dst-file>\n\n"
+                "smb2-rename-sync <smb2-share-usr> <src-file> <dst-file> [-f]\n\n"
+                "-f: replace <dst-file> if it exists\n"
                 "URL format: "
                 "smb://[<domain;][<username>@]<host>>[:<port>]/<share>/\n");
         exit(1);
@@ -43,9 +44,16 @@ int main(int argc, char *argv[])
 {
         struct smb2_context *smb2;
         struct smb2_url *url;
+        uint32_t flags = 0;
 
         if (argc < 4) {
                 usage();
+        }
+        if (argc > 4) {
+                if (strcmp(argv[4], "-f")) {
+                        usage();
+                }
+                flags = SMB2_RENAME_REPLACE_IF_EXISTS;
         }
 
 	smb2 = smb2_init_context();
@@ -73,7 +81,7 @@ int main(int argc, char *argv[])
 	}
 
         printf("Renaming %s -> %s\n", argv[2], argv[3]);
-        if (smb2_rename(smb2, argv[2], argv[3]) < 0) {
+        if (smb2_rename2(smb2, argv[2], argv[3], flags) < 0) {
 		printf("smb2_rename failed. %s\n", smb2_get_error(smb2));
 		exit(10);
         }

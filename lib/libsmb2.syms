@@ -143,6 +143,8 @@ smb2_readlink_async
 smb2_register_error_callback
 smb2_rename
 smb2_rename_async
+smb2_rename2
+smb2_rename2_async
 smb2_request_resume_key
 smb2_request_resume_key_async
 smb2_rewinddir
