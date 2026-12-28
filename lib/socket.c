@@ -212,8 +212,9 @@ smb2_which_events(struct smb2_context *smb2)
         }
 #endif
 
-        if (smb2->outqueue != NULL &&
-            smb2_get_credit_charge(smb2, smb2->outqueue) <= smb2->credits) {
+        if (smb2->send_broken ||
+            (smb2->outqueue != NULL &&
+             smb2_get_credit_charge(smb2, smb2->outqueue) <= smb2->credits)) {
                 events |= POLLOUT;
         }
 
@@ -301,6 +302,11 @@ smb2_write_to_socket(struct smb2_context *smb2)
 
         if (!SMB2_VALID_SOCKET(smb2->fd)) {
                 smb2_set_error(smb2, "trying to write but not connected");
+                return -1;
+        }
+        if (smb2->send_broken) {
+                smb2_set_error(smb2, "A request was cancelled when only a "
+                               "part of it was sent");
                 return -1;
         }
         while ((pdu = smb2->outqueue) != NULL) {
@@ -1685,7 +1691,8 @@ smb2_service_fd(struct smb2_context *smb2, t_socket fd, int revents)
                 }
         }
 
-        if (revents & POLLOUT && smb2->outqueue != NULL) {
+        if (revents & POLLOUT &&
+            (smb2->outqueue != NULL || smb2->send_broken)) {
                 if (smb2_write_to_socket(smb2) != 0) {
                         ret = -1;
                         goto out;
