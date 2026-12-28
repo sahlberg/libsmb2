@@ -1321,6 +1321,39 @@ int smb2_rename(struct smb2_context *smb2, const char *oldpath,
                 const char *newpath);
 
 /*
+ * Flags for smb2_rename2()
+ */
+/*
+ * Replace newpath when it exists (FileRenameInformation's
+ * ReplaceIfExists). The server refuses when newpath is open, and when a
+ * file would replace a directory. Some, such as Samba, let a directory
+ * replace an empty one.
+ */
+#define SMB2_RENAME_REPLACE_IF_EXISTS 0x00000001
+
+/*
+ * Async rename2(): smb2_rename_async() with flags.
+ *
+ * Returns
+ *  0     : The operation was initiated. Result of the operation will be
+ *          reported through the callback function.
+ * -errno : There was an error. The callback function will not be invoked.
+ *
+ * When the callback is invoked, status indicates the result:
+ *      0 : Success.
+ * -errno : An error occurred.
+ */
+int smb2_rename2_async(struct smb2_context *smb2, const char *oldpath,
+                       const char *newpath, uint32_t flags,
+                       smb2_command_cb cb, void *cb_data);
+
+/*
+ * Sync rename2()
+ */
+int smb2_rename2(struct smb2_context *smb2, const char *oldpath,
+                 const char *newpath, uint32_t flags);
+
+/*
  * Async link()
  *
  * Returns
