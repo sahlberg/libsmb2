@@ -1327,6 +1327,9 @@ negotiate_cb(struct smb2_context *smb2, int status,
          * forced on for SMB2_SEAL_MUST, so every PDU from here on is still
          * sealed on the wire; we just no longer abort the connection based
          * on this bit alone.
+         *
+         * Without that bit and without a cipher there is no encryption at
+         * all, see below.
          */
 
         if (smb2->seal_requested == SMB2_SEAL_MUST &&
@@ -1334,6 +1337,26 @@ negotiate_cb(struct smb2_context *smb2, int status,
                 smb2_set_error(smb2, "Encryption required but the server "
                                "negotiated dialect 0x%04x, which has no "
                                "encryption", smb2->dialect);
+                smb2_close_context(smb2);
+                c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);
+                free_c_data(smb2, c_data);
+                return;
+        }
+
+        /*
+         * On 3.1.1 the server names a cipher, on 3.0 and 3.0.2 it sets the
+         * capability. We only parse the contexts of a reply that has a
+         * security buffer: let the others through.
+         */
+        if (smb2->seal_requested == SMB2_SEAL_MUST &&
+            rep->cypher == 0 &&
+            !(rep->capabilities & SMB2_GLOBAL_CAP_ENCRYPTION) &&
+            (rep->dialect_revision < SMB2_VERSION_0311 ||
+             rep->negotiate_context_count == 0 ||
+             rep->security_buffer_length > 0)) {
+                smb2_set_error(smb2, "Encryption required but the server "
+                               "offers none on dialect 0x%04x",
+                               smb2->dialect);
                 smb2_close_context(smb2);
                 c_data->cb(smb2, -EACCES, NULL, c_data->cb_data);
                 free_c_data(smb2, c_data);
