@@ -287,6 +287,7 @@ ntlmssp_init_context(const char *user,
         free(auth_data->domain);
         free(auth_data->workstation);
         free(auth_data->client_challenge);
+        free(auth_data);
         return NULL;
 }
 
@@ -862,7 +863,9 @@ encode_ntlm_auth(struct smb2_context *smb2, time_t ti,
         /*
          * Generate AUTHENTICATE_MESSAGE
          */
-        encoder("NTLMSSP", 8, auth_data);
+        if (encoder("NTLMSSP", 8, auth_data) < 0) {
+                goto finished;
+        }
 
         /* message type */
         u32 = htole32(AUTHENTICATION_MESSAGE);
@@ -962,29 +965,36 @@ encode_ntlm_auth(struct smb2_context *smb2, time_t ti,
                 /* append domain */
                 u32 = htole32((uint32_t)auth_data->len);
                 memcpy(&auth_data->buf[32], &u32, 4);
-                if (utf16_domain) {
-                        encoder(utf16_domain->val, utf16_domain->len * 2,
-                                auth_data);
+                if (utf16_domain &&
+                    encoder(utf16_domain->val, utf16_domain->len * 2,
+                            auth_data) < 0) {
+                        goto finished;
                 }
 
                 /* append user */
                 u32 = htole32((uint32_t)auth_data->len);
                 memcpy(&auth_data->buf[40], &u32, 4);
-                encoder(utf16_user->val, utf16_user->len * 2, auth_data);
+                if (encoder(utf16_user->val, utf16_user->len * 2,
+                            auth_data) < 0) {
+                        goto finished;
+                }
 
                 /* append workstation */
                 u32 = htole32((uint32_t)auth_data->len);
                 memcpy(&auth_data->buf[48], &u32, 4);
-                if (utf16_workstation) {
-                        encoder(utf16_workstation->val,
-                                utf16_workstation->len * 2, auth_data);
+                if (utf16_workstation &&
+                    encoder(utf16_workstation->val,
+                            utf16_workstation->len * 2, auth_data) < 0) {
+                        goto finished;
                 }
 
                 /* append NTChallengeResponse */
                 u32 = htole32((uint32_t)auth_data->len);
                 memcpy(&auth_data->buf[24], &u32, 4);
-                encoder(NTChallengeResponse_buf, NTChallengeResponse_len,
-                        auth_data);
+                if (encoder(NTChallengeResponse_buf, NTChallengeResponse_len,
+                            auth_data) < 0) {
+                        goto finished;
+                }
         }
 
         ret = 0;
@@ -1196,7 +1206,11 @@ ntlmssp_generate_blob(struct smb2_server *server, struct smb2_context *smb2, tim
                 if (smb2_is_server(smb2)) {
                         return -1;
                 }
-                encode_ntlm_negotiate_message(smb2, auth_data);
+                if (encode_ntlm_negotiate_message(smb2, auth_data) < 0) {
+                        smb2_set_error(smb2, "Failed to encode the ntlmssp "
+                                       "negotiate message");
+                        return -1;
+                }
 
                 if (auth_data->spnego_wrap) {
                         spnego_len = smb2_spnego_wrap_gssapi(smb2, auth_data->buf,
