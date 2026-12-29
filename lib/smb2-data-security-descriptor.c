@@ -243,6 +243,7 @@ decode_acl(struct smb2_context *smb2, void *memctx, struct smb2_iovec *vec)
 {
         struct smb2_iovec v = *vec;
         struct smb2_acl *acl;
+        struct smb2_ace **next;
         uint8_t revision;
         uint16_t acl_size, ace_count;
         int i;
@@ -281,6 +282,7 @@ decode_acl(struct smb2_context *smb2, void *memctx, struct smb2_iovec *vec)
 
         acl->revision  = revision;
         acl->ace_count = ace_count;
+        next = &acl->aces;
 
         /* Skip past the ACL header to the first ace. */
         DEC_VLEN(8);
@@ -303,7 +305,8 @@ decode_acl(struct smb2_context *smb2, void *memctx, struct smb2_iovec *vec)
                 DEC_VLEN(ace->ace_size);
                 v.buf = &v.buf[ace->ace_size];
 
-                SMB2_LIST_ADD_END(&acl->aces, ace);
+                *next = ace;
+                next = &ace->next;
         }
 
         return acl;
