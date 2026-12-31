@@ -62,15 +62,17 @@ typedef void (*smb2_client_connection)(struct smb2_context *smb2, void *cb_data)
  * callback when a server notifies of an oplock or lease break
  * the type of break is determined from the stuct_size in the request
  * (notification) passed in.  the app can set the new oplock level
- * or new lease state for the acknowledgement that will be sent back
+ * or new lease state for the acknowledgement that will be sent back.
+ * a lease break is only acknowledged if the server asks for it, with
+ * SMB2_NOTIFY_BREAK_LEASE_FLAG_ACK_REQUIRED in the flags
  */
 struct smb2_oplock_or_lease_break_reply;
 
 /*
  * An smb2_oplock_or_lease_break_cb callback can store this in
  * *new_lease_state to stop libsmb2 acknowledging a lease break itself.
- * The app must then send the acknowledgement explicitly with
- * smb2_cmd_lease_break_async().
+ * The app must then send the acknowledgement, if the server asks for it,
+ * explicitly with smb2_cmd_lease_break_async().
  */
 #define SMB2_LEASE_STATE_NO_AUTO_ACK 0xFFFFFFFFu
 

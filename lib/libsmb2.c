@@ -4897,8 +4897,14 @@ smb2_oplock_break_notify(struct smb2_context *smb2, int status, void *command_da
                                         /* the app acknowledges explicitly */
                                         break;
                                 }
+                                if (!(rep->lock.lease.flags &
+                                      SMB2_NOTIFY_BREAK_LEASE_FLAG_ACK_REQUIRED)) {
+                                        /* the server is not waiting for one */
+                                        break;
+                                }
+                                /* Flags is reserved in the acknowledgement
+                                 * and must be 0 (MS-SMB2 2.2.24.2) */
                                 memset(&rep_lease, 0, sizeof(rep_lease));
-                                rep_lease.flags = rep->lock.lease.flags;
                                 rep_lease.lease_state = new_lease_state;
                                 memcpy(rep_lease.lease_key, rep->lock.lease.lease_key, SMB2_LEASE_KEY_SIZE);
                                 pdu = smb2_cmd_lease_break_reply_async(smb2, &rep_lease, oplock_break_ack_cb, cb_data);
