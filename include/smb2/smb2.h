@@ -1278,6 +1278,9 @@ struct smb2_oplock_break_reply {
 
 #define SMB2_LEASE_BREAK_NOTIFICATION_SIZE 44
 
+/* Flags of a lease break notification */
+#define SMB2_NOTIFY_BREAK_LEASE_FLAG_ACK_REQUIRED 0x01
+
 struct smb2_lease_break_notification {
         uint16_t new_epoch;
         uint32_t flags;
