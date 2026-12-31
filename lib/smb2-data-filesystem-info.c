@@ -209,7 +209,7 @@ smb2_decode_file_fs_attribute_info(struct smb2_context *smb2,
         const char *name;
         uint32_t name_len;
 
-        if (vec->len < 20) {
+        if (vec->len < 12) {
                 return -1;
         }
 
